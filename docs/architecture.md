@@ -71,6 +71,18 @@ When changing the schema in the future:
   3. discover and enable users
   4. configure target libraries and visibility defaults
 
+Hubarr encrypts the Plex owner token, the token used for requests to the
+selected Plex server, and the Seerr API key with AES-256-GCM. Each write uses
+a fresh nonce. Authentication binds the encrypted value to its field and
+Plex account, Plex server, or global Seerr setting. The credential key is
+stored in SQLite and is separate from the cookie-signing key. Settings show
+whether a usable credential is present. Sign in again with Plex or replace
+the Seerr API key in Settings if an individual stored value becomes unreadable.
+
+A consistent database backup contains the credential key and ciphertext
+together. Treat a full copy as sensitive. See
+[credential backup and restore](deployment.md#credential-backup-and-restore).
+
 ---
 
 ## Major Subsystems

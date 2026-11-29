@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import express, { type NextFunction, type Request, type Response } from "express";
+import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
 import helmet from "helmet";
 import type {
   CollectionSortOrder,
@@ -10,7 +10,6 @@ import type {
   PlexConfigPayload,
   PlexConnectionOption,
   SeerrSettingsPatch,
-  SeerrSettingsView,
   SettingsResponse,
   SessionUser,
   SetupStatusResponse,
@@ -21,10 +20,13 @@ import { createSessionId } from "./auth.js";
 import { LOG_LEVELS, type LogLevel, type RuntimeConfig } from "./config.js";
 import { HubarrDatabase } from "./db/index.js";
 import { PlexIntegration } from "./integrations/plex.js";
+import { SeerrHttpError } from "./integrations/seerr.js";
 import { JobScheduler } from "./job-scheduler.js";
 import { Logger } from "./logger.js";
 import { createGlobalRateLimiter, createSignInRateLimiter } from "./rate-limit.js";
 import { ImageCacheService } from "./image-cache.js";
+import { parseConnectionUrl } from "./security/connection-url.js";
+import { CredentialStorageError } from "./security/credentials.js";
 import { HubarrServices } from "./services.js";
 import { APP_VERSION, BUILD_CHANNEL, BUILD_COMMIT } from "./version.js";
 
@@ -99,6 +101,22 @@ function summarizeSettingsPatch(patch: Record<string, unknown>) {
     fieldKeys,
     fieldCount: fieldKeys.length
   };
+}
+
+class ConnectionInputError extends Error {}
+
+function integrationUrl(raw: string): URL {
+  const url = parseConnectionUrl(raw);
+  if (!url) {
+    throw new ConnectionInputError("Use an HTTP or HTTPS integration URL without credentials, query parameters or a fragment.");
+  }
+  return url;
+}
+
+function connectionError(error: unknown, fallback: string): string {
+  if (error instanceof ConnectionInputError || error instanceof CredentialStorageError) return error.message;
+  if (error instanceof SeerrHttpError) return `${fallback} HTTP ${error.status}.`;
+  return fallback;
 }
 
 export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
@@ -199,10 +217,10 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   function buildPlexInputFromPayload(ownerToken: string, payload: PlexConfigPayload) {
     if (payload.mode === "preset") {
       if (!payload.serverUrl || !payload.machineIdentifier) {
-        throw new Error("serverUrl and machineIdentifier are required for preset configuration.");
+        throw new ConnectionInputError("A server URL and machine identifier are required for preset configuration.");
       }
       return {
-        serverUrl: payload.serverUrl,
+        serverUrl: integrationUrl(payload.serverUrl).href,
         token: ownerToken,
         machineIdentifier: payload.machineIdentifier,
         movieLibraryId: "",
@@ -215,11 +233,11 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     const useSsl = Boolean(payload.useSsl);
 
     if (!hostname || !port) {
-      throw new Error("hostname and port are required for manual configuration.");
+      throw new ConnectionInputError("A hostname and port are required for manual configuration.");
     }
 
     return {
-      serverUrl: `${useSsl ? "https" : "http"}://${hostname}:${port}`,
+      serverUrl: integrationUrl(`${useSsl ? "https" : "http"}://${hostname}:${port}`).href,
       token: ownerToken,
       machineIdentifier: payload.machineIdentifier ?? "",
       movieLibraryId: "",
@@ -228,19 +246,20 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   }
 
   async function handlePlexConnectionTest(payload: PlexConfigPayload, res: Response) {
-    const owner = db.getPlexOwner();
-    if (!owner) {
-      res.status(400).json({ ok: false, error: "No Plex account configured. Please sign in with Plex first." });
-      return;
-    }
     try {
+      const owner = db.getPlexOwner();
+      if (!owner) {
+        res.status(400).json({ ok: false, error: "No Plex account configured. Please sign in with Plex first." });
+        return;
+      }
       const input = buildPlexInputFromPayload(owner.plexToken, payload);
       const result = await services.validatePlexSettings(input);
       logger.info("Plex connection test succeeded", { serverUrl: input.serverUrl, libraryCount: result.libraries.length });
       res.json({ ok: true, serverUrl: input.serverUrl, libraryCount: result.libraries.length });
     } catch (err) {
-      logger.warn("Plex connection test failed", { error: err instanceof Error ? err.message : String(err) });
-      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      const error = connectionError(err, "Could not connect to the Plex server.");
+      logger.warn("Plex connection test failed", { error });
+      res.status(400).json({ ok: false, error });
     }
   }
 
@@ -304,7 +323,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
 
   app.post("/api/auth/plex", createSignInRateLimiter(logger), async (req, res) => {
     const body = req.body as { authToken?: string };
-    if (!body.authToken) {
+    if (typeof body.authToken !== "string" || !body.authToken) {
       res.status(400).json({ error: "authToken is required." });
       return;
     }
@@ -312,17 +331,13 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     let account: Awaited<ReturnType<typeof PlexIntegration.fetchAccountByToken>>;
     try {
       account = await PlexIntegration.fetchAccountByToken(body.authToken);
-    } catch (error) {
-      logger.warn("Plex authentication failed", {
-        error: error instanceof Error ? error.message : String(error)
-      });
-      res
-        .status(401)
-        .json({ error: "Failed to authenticate with Plex.", detail: error instanceof Error ? error.message : String(error) });
+    } catch {
+      logger.warn("Plex authentication failed");
+      res.status(401).json({ error: "Failed to authenticate with Plex." });
       return;
     }
 
-    const existingOwner = db.getPlexOwner();
+    const existingOwner = db.getPlexOwnerProfile();
 
     if (!existingOwner) {
       // First user — becomes the owner
@@ -352,8 +367,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       return;
     } else {
       // Owner re-authenticating — update their stored token and refresh email
-      db.savePlexOwner({ ...existingOwner, plexToken: account.plexToken, email: account.email });
-      db.updatePlexSettingsToken(account.plexToken);
+      db.replacePlexOwnerToken({ ...existingOwner, plexToken: account.plexToken, email: account.email });
       logger.info("Plex owner re-authenticated", { plexId: account.plexId, username: account.username });
     }
 
@@ -419,30 +433,35 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
 
   /** Step 2: discover owned Plex servers */
   app.get("/api/setup/plex/servers", requireAuth, async (_req, res) => {
-    const owner = db.getPlexOwner();
-    if (!owner) {
-      res.status(400).json({ error: "No Plex owner configured." });
-      return;
-    }
     try {
+      const owner = db.getPlexOwner();
+      if (!owner) {
+        res.status(400).json({ error: "No Plex owner configured." });
+        return;
+      }
       const servers = await PlexIntegration.discoverServers(owner.plexToken);
       const options: PlexConnectionOption[] = servers.flatMap((server) =>
-        server.connections.map((connection) => ({
-          name: server.name,
-          machineIdentifier: server.machineIdentifier,
-          uri: connection.uri,
-          address: connection.address,
-          port: connection.port,
-          protocol: connection.protocol,
-          local: connection.local,
-          status: connection.status,
-          message: connection.message
-        }))
+        server.connections.flatMap((connection) => {
+          const url = parseConnectionUrl(connection.uri);
+          if (!url) return [];
+          return [{
+            name: server.name,
+            machineIdentifier: server.machineIdentifier,
+            uri: connection.uri,
+            address: url.hostname,
+            port: Number(url.port || (url.protocol === "https:" ? "443" : "80")),
+            protocol: url.protocol.slice(0, -1),
+            local: connection.local,
+            status: connection.status,
+            message: connection.message
+          }];
+        })
       );
       res.json(options);
     } catch (error) {
-      logger.warn("Plex server discovery failed", { error: error instanceof Error ? error.message : String(error) });
-      res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+      const message = connectionError(error, "Could not discover Plex servers.");
+      logger.warn("Plex server discovery failed", { error: message });
+      res.status(500).json({ error: message });
     }
   });
 
@@ -451,8 +470,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       const result = await validateAndSavePlexConfiguration(req.body as PlexConfigPayload);
       res.json(result);
     } catch (error) {
-      logger.warn("Plex setup configuration save failed", { error: error instanceof Error ? error.message : String(error) });
-      res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
+      const message = connectionError(error, "Could not connect to the Plex server.");
+      logger.warn("Plex setup configuration save failed", { error: message });
+      res.status(400).json({ error: message });
     }
   });
 
@@ -463,9 +483,10 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
 
   app.get("/api/setup/status", requireAuth, (_req, res) => {
     const appSettings = db.getAppSettings();
+    const plex = db.getPlexSettingsView();
     const payload: SetupStatusResponse = {
-      configured: Boolean(db.getPlexSettings()),
-      plex: db.getPlexSettingsView(),
+      configured: Boolean(plex),
+      plex,
       collectionsConfigured: Boolean(
         appSettings.defaultMovieLibraryId && appSettings.defaultShowLibraryId
       ),
@@ -486,8 +507,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
         }))
       );
     } catch (error) {
-      logger.warn("Failed to fetch Plex libraries during setup", { error: error instanceof Error ? error.message : String(error) });
-      res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
+      const message = connectionError(error, "Could not connect to the Plex server.");
+      logger.warn("Failed to fetch Plex libraries during setup", { error: message });
+      res.status(400).json({ error: message });
     }
   });
 
@@ -877,16 +899,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   app.get("/api/settings", requireAuth, (_req, res) => {
     const app = db.getAppSettings();
     const plexView = db.getPlexSettingsView();
-    const seerrStored = db.getSeerrSettings();
-
-    const seerrView: SeerrSettingsView = {
-      enabled: seerrStored.enabled,
-      baseUrl: seerrStored.baseUrl,
-      apiKeyConfigured: Boolean(seerrStored.apiKey),
-      autoRequestEnabled: seerrStored.autoRequestEnabled,
-      useServiceAccount: seerrStored.useServiceAccount,
-      serviceAccountSeerrUserId: seerrStored.serviceAccountSeerrUserId
-    };
+    const seerrView = db.getSeerrSettingsView();
 
     const payload: SettingsResponse = {
       general: {
@@ -1039,8 +1052,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
         }))
       );
     } catch (error) {
-      logger.warn("Failed to fetch Plex libraries for settings", { error: error instanceof Error ? error.message : String(error) });
-      res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
+      const message = connectionError(error, "Could not connect to the Plex server.");
+      logger.warn("Failed to fetch Plex libraries for settings", { error: message });
+      res.status(400).json({ error: message });
     }
   });
 
@@ -1049,8 +1063,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       const result = await validateAndSavePlexConfiguration(req.body as PlexConfigPayload);
       res.json(result);
     } catch (error) {
-      logger.warn("Plex settings save failed", { error: error instanceof Error ? error.message : String(error) });
-      res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
+      const message = connectionError(error, "Could not connect to the Plex server.");
+      logger.warn("Plex settings save failed", { error: message });
+      res.status(400).json({ error: message });
     }
   });
 
@@ -1533,74 +1548,44 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     const patch: Parameters<typeof db.updateSeerrSettings>[0] = {};
 
     if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
-    if (typeof body.baseUrl === "string") patch.baseUrl = body.baseUrl.trim();
+    if (typeof body.baseUrl === "string") {
+      patch.baseUrl = body.baseUrl.trim();
+      if (patch.baseUrl) integrationUrl(patch.baseUrl);
+    }
     if (typeof body.apiKey === "string" && body.apiKey) patch.apiKey = body.apiKey;
     if (typeof body.autoRequestEnabled === "boolean") patch.autoRequestEnabled = body.autoRequestEnabled;
+    if (typeof body.useServiceAccount === "boolean") patch.useServiceAccount = body.useServiceAccount;
+    if (body.useServiceAccount === false) patch.serviceAccountSeerrUserId = null;
 
-    if (typeof body.useServiceAccount === "boolean") {
-      patch.useServiceAccount = body.useServiceAccount;
-
-      // When enabling service account mode, always reconcile the Hubarr Seerr account.
-      // This runs on every save (not just first enable) so permissions are corrected
-      // if they were changed in Seerr after initial setup.
-      if (body.useServiceAccount) {
-        const baseUrl = patch.baseUrl ?? current.baseUrl;
-        const apiKey = patch.apiKey ?? current.apiKey;
-        if (!baseUrl || !apiKey) {
-          res.status(400).json({ error: "Base URL and API key are required to enable service account mode." });
-          return;
-        }
-        try {
-          const seerr = services.buildSeerrIntegration(baseUrl, apiKey);
-          const seerrUserId = await seerr.createOrReconcileServiceAccount(serviceAccountAvatarUrl);
-          patch.serviceAccountSeerrUserId = seerrUserId;
-          logger.info("Seerr service account reconciled on settings save", {
-            seerrUserId,
-            avatarUrl: serviceAccountAvatarUrl
-          });
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          logger.error("Failed to create Seerr service account", { message });
-          res.status(400).json({ error: `Could not create Seerr service account: ${message}` });
-          return;
-        }
+    const enabled = patch.enabled ?? current.enabled;
+    const baseUrl = patch.baseUrl ?? current.baseUrl;
+    let validatedSeerr: ReturnType<typeof services.buildSeerrIntegration> | null = null;
+    if (enabled) {
+      const apiKey = baseUrl ? patch.apiKey ?? db.getSeerrApiKey() : "";
+      if (!baseUrl || !apiKey) {
+        res.status(400).json({ error: "Base URL and API key are required to enable Seerr." });
+        return;
       }
-
-      if (!body.useServiceAccount) {
-        // Disabling service account mode — stop using the account but do not delete it from Seerr.
-        // Deleting causes Seerr user IDs to increment each time the option is toggled, which is
-        // surprising and hard to recover from. The account will be found and reused by email if
-        // the option is enabled again later.
-        if (current.useServiceAccount) {
-          logger.info("Seerr service account usage disabled — account retained in Seerr", {
-            seerrUserId: current.serviceAccountSeerrUserId
-          });
-        }
-        patch.serviceAccountSeerrUserId = null;
-      }
-    }
-
-    const candidate = { ...current, ...patch };
-    let validatedSeerr = null as ReturnType<typeof services.buildSeerrIntegration> | null;
-    if (candidate.enabled && (!candidate.baseUrl || !candidate.apiKey)) {
-      res.status(400).json({ error: "Base URL and API key are required to enable Seerr." });
-      return;
-    }
-    if (candidate.baseUrl && candidate.apiKey) {
       try {
-        validatedSeerr = services.buildSeerrIntegration(candidate.baseUrl, candidate.apiKey);
+        integrationUrl(baseUrl);
+        validatedSeerr = services.buildSeerrIntegration(baseUrl, apiKey);
+        // Reconcile permissions on each explicit service-account save.
+        if (body.useServiceAccount === true || (!current.enabled && (patch.useServiceAccount ?? current.useServiceAccount))) {
+          patch.serviceAccountSeerrUserId = await validatedSeerr.createOrReconcileServiceAccount(serviceAccountAvatarUrl);
+          logger.info("Seerr service account reconciled on settings save", { seerrUserId: patch.serviceAccountSeerrUserId });
+        }
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        logger.warn("Rejected invalid Seerr settings", { message });
-        res.status(400).json({ error: message });
+        const error = connectionError(err, "Could not configure the Seerr connection.");
+        logger.warn("Seerr configuration failed", { error });
+        res.status(400).json({ error });
         return;
       }
     }
 
-    const updated = db.updateSeerrSettings(patch);
+    db.updateSeerrSettings(patch);
 
-    // Kick off auto-matching whenever Seerr settings change and integration is enabled
-    if (updated.enabled && updated.baseUrl && updated.apiKey && validatedSeerr) {
+    // Kick off auto-matching whenever settings change and Seerr is enabled.
+    if (validatedSeerr) {
       validatedSeerr.getUsers()
         .then((seerrUsers) => services.syncSeerrUserMappings(seerrUsers))
         .catch((err) => {
@@ -1618,54 +1603,52 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       });
     }
 
-    res.json({
-      enabled: updated.enabled,
-      baseUrl: updated.baseUrl,
-      apiKeyConfigured: Boolean(updated.apiKey),
-      autoRequestEnabled: updated.autoRequestEnabled,
-      useServiceAccount: updated.useServiceAccount,
-      serviceAccountSeerrUserId: updated.serviceAccountSeerrUserId
-    });
+    res.json(db.getSeerrSettingsView());
   });
 
   /** Test Seerr connectivity with provided or stored credentials */
   app.post("/api/settings/seerr/test", requireAuth, async (req, res) => {
-    const body = req.body as { baseUrl?: string; apiKey?: string };
+    const body = req.body as { baseUrl?: unknown; apiKey?: unknown };
+    if ((body.baseUrl !== undefined && typeof body.baseUrl !== "string") ||
+        (body.apiKey !== undefined && typeof body.apiKey !== "string")) {
+      res.status(400).json({ error: "Base URL and API key must be strings." });
+      return;
+    }
     const stored = db.getSeerrSettings();
-    const baseUrl = (body.baseUrl ?? stored.baseUrl ?? "").trim();
-    const apiKey = body.apiKey ?? stored.apiKey ?? "";
-
+    const baseUrl = (body.baseUrl ?? stored.baseUrl).trim();
     if (!baseUrl) {
       res.status(400).json({ error: "Base URL is required." });
       return;
     }
-    if (!apiKey) {
-      res.status(400).json({ error: "API key is required." });
-      return;
-    }
 
     try {
+      integrationUrl(baseUrl);
+      const apiKey = body.apiKey ?? db.getSeerrApiKey();
+      if (!apiKey) {
+        res.status(400).json({ error: "API key is required." });
+        return;
+      }
       const seerr = services.buildSeerrIntegration(baseUrl, apiKey);
-      const result = await seerr.validate();
-      res.json({ ok: true, version: result.version, userCount: result.userCount });
+      const { version, userCount } = await seerr.validate();
+      res.json({ ok: true, version, userCount });
     } catch (err) {
-      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      res.status(400).json({ ok: false, error: connectionError(err, "Could not connect to Seerr.") });
     }
   });
 
   /** List Seerr users for the mapping dropdown */
   app.get("/api/settings/seerr/users", requireAuth, async (_req, res) => {
-    const stored = db.getSeerrSettings();
-    if (!stored.baseUrl || !stored.apiKey) {
-      res.status(400).json({ error: "Seerr is not configured." });
-      return;
-    }
     try {
-      const seerr = services.buildSeerrIntegration(stored.baseUrl, stored.apiKey);
-      const users = await seerr.getUsers();
-      res.json(users);
+      const { baseUrl } = db.getSeerrSettings();
+      const apiKey = baseUrl ? db.getSeerrApiKey() : "";
+      if (!apiKey) {
+        res.status(400).json({ error: "Seerr is not configured." });
+        return;
+      }
+      integrationUrl(baseUrl);
+      res.json(await services.buildSeerrIntegration(baseUrl, apiKey).getUsers());
     } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(400).json({ error: connectionError(err, "Could not fetch users from Seerr.") });
     }
   });
 
@@ -1785,6 +1768,17 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
+
+  const handleIntegrationInputError: ErrorRequestHandler = (err, _req, res, next) => {
+    if (res.headersSent) {
+      next(err);
+    } else if (err instanceof CredentialStorageError || err instanceof ConnectionInputError) {
+      res.status(400).json({ error: err.message });
+    } else {
+      next(err);
+    }
+  };
+  app.use("/api", handleIntegrationInputError);
 
   // ---------------------------------------------------------------------------
   // Static file serving

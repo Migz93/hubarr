@@ -42,6 +42,26 @@ and `image-cache/`, which the app creates itself on startup — don't create the
 by hand. Don't use named Docker volumes for this app; the user needs
 host-visible files.
 
+## Credential Backup And Restore
+
+Use a consistent SQLite snapshot from the SQLite backup API or `VACUUM INTO`.
+For a filesystem copy, stop Hubarr and verify that SQLite has checkpointed
+the WAL before copying the database file. A consistent snapshot includes
+the credential key and the encrypted Plex and Seerr values. The restored
+app needs only that snapshot to read its credentials. A full copy contains
+both pieces, so protect the database and its backups as sensitive data.
+
+Migration 3 converts existing credentials in one transaction. Secure-delete
+mode reduces plaintext remnants in rewritten SQLite pages. Older WAL frames,
+filesystem snapshots and pre-upgrade backups may still contain plaintext,
+so protect those copies and follow your backup retention policy.
+
+Before reverting to a build older than migration 3, stop Hubarr and restore a
+compatible pre-upgrade snapshot. An older build can misread encrypted values
+as credentials. Restoring an older snapshot reverts later database changes.
+If the encryption key is missing or invalid, restore a complete snapshot with
+its matching key.
+
 ## Container User
 
 The container starts as root, but the app process (PID 1) ends up as the

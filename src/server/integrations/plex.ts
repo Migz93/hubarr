@@ -386,10 +386,8 @@ export class PlexIntegration {
     });
 
     if (!response.ok) {
-      const responseText = await response.text();
-      throw new Error(
-        `Plex server request failed: ${response.status} ${response.statusText} at ${url.toString()}. Response: ${responseText}`
-      );
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`Plex server request failed: ${response.status}.`);
     }
 
     const contentLength = response.headers.get("content-length");
@@ -408,7 +406,11 @@ export class PlexIntegration {
       return rawText as T;
     }
 
-    return JSON.parse(rawText) as T;
+    try {
+      return JSON.parse(rawText) as T;
+    } catch {
+      throw new Error("The Plex server returned invalid JSON.");
+    }
   }
 
   // Returns true when a requestServer error indicates the specific item is
@@ -416,7 +418,7 @@ export class PlexIntegration {
   // network failures) are transient and should not be treated as stale keys.
   private isItemMissingError(err: unknown): boolean {
     const msg = err instanceof Error ? err.message : String(err);
-    return /Plex server request failed: (400|404) /.test(msg);
+    return /Plex server request failed: (400|404)\b/.test(msg);
   }
 
   private async requestCommunity<T>(query: string, variables?: Record<string, unknown>) {
@@ -882,7 +884,9 @@ export class PlexIntegration {
     const identity = await this.requestServer<{ MediaContainer?: { machineIdentifier?: string } }>("/identity");
     const libraries = await this.getLibraries();
     const machineIdentifier =
-      identity.MediaContainer?.machineIdentifier || this.settings.machineIdentifier;
+      typeof identity?.MediaContainer?.machineIdentifier === "string"
+        ? identity.MediaContainer.machineIdentifier
+        : this.settings.machineIdentifier;
 
     this.resolvedMachineIdentifier = machineIdentifier || null;
 
@@ -899,7 +903,8 @@ export class PlexIntegration {
     }>("/library/sections");
 
     const libraries = (response.MediaContainer?.Directory || []).filter(
-      (library) => library.type === "movie" || library.type === "show"
+      (library) => library && typeof library.key === "string" && typeof library.title === "string" &&
+        (library.type === "movie" || library.type === "show")
     );
     this.logger.debug("Plex libraries fetched", { count: libraries.length });
     return libraries;
@@ -2596,18 +2601,19 @@ export class PlexIntegration {
       };
     };
 
-    const user = json.user;
-    if (!user?.id) {
+    const user = json?.user;
+    if (!user?.id || (typeof user.id !== "string" && typeof user.id !== "number")) {
       throw new Error("Plex account response did not include a user ID.");
     }
 
+    const username = typeof user.username === "string" ? user.username : String(user.id);
     return {
       plexId: String(user.id),
       plexToken: token,
-      username: user.username ?? String(user.id),
-      displayName: user.title ?? user.username ?? String(user.id),
-      email: user.email ?? null,
-      avatarUrl: user.thumb ?? null
+      username,
+      displayName: typeof user.title === "string" ? user.title : username,
+      email: typeof user.email === "string" ? user.email : null,
+      avatarUrl: typeof user.thumb === "string" ? user.thumb : null
     };
   }
 

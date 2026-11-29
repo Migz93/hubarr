@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 import type Database from "better-sqlite3";
+import { parseConnectionUrl } from "../security/connection-url.js";
+import { CredentialStorageError, decryptCredential, encryptCredential } from "../security/credentials.js";
 import type {
   AppSettings,
   BootstrapStatus,
@@ -127,7 +129,7 @@ export function getBootstrapStatus(db: Database.Database, hasActiveSession: bool
  * completion marker.
  */
 export function getCurrentOnboardingStep(db: Database.Database): OnboardingStep {
-  const owner = getPlexOwner(db);
+  const owner = getPlexOwnerProfile(db);
   if (!owner) {
     return "auth";
   }
@@ -135,7 +137,7 @@ export function getCurrentOnboardingStep(db: Database.Database): OnboardingStep 
   // General comes before Plex in the onboarding order. General has no
   // persistent completion marker, so if Plex isn't configured yet we resume
   // at General (the earliest un-gated step before Plex).
-  const plexSettings = getPlexSettings(db);
+  const plexSettings = getSetting<PlexSettingsInput>(db, "plex");
   if (!plexSettings?.serverUrl) {
     return "general";
   }
@@ -152,12 +154,23 @@ export function getCurrentOnboardingStep(db: Database.Database): OnboardingStep 
   return "preload";
 }
 
+export function getPlexOwnerProfile(db: Database.Database): Omit<PlexOwnerRecord, "plexToken"> | null {
+  const owner = getSetting<PlexOwnerRecord>(db, "admin");
+  if (!owner) return null;
+  const { plexId, username, displayName, email, avatarUrl } = owner;
+  return { plexId, username, displayName, email, avatarUrl };
+}
+
 export function getPlexOwner(db: Database.Database): PlexOwnerRecord | null {
-  return getSetting<PlexOwnerRecord>(db, "admin");
+  const owner = getSetting<PlexOwnerRecord>(db, "admin");
+  if (!owner) return null;
+  return { ...owner, plexToken: decryptCredential(db, "admin.plexToken", owner.plexId, owner.plexToken ?? "") };
 }
 
 export function savePlexOwner(db: Database.Database, owner: PlexOwnerRecord): void {
-  setSetting(db, "admin", owner);
+  setSetting(db, "admin", {
+    ...owner, plexToken: encryptCredential(db, "admin.plexToken", owner.plexId, owner.plexToken)
+  });
 }
 
 // -------------------------------------------------------------------------
@@ -187,7 +200,7 @@ export function getSession(db: Database.Database, id: string): SessionUser | nul
     return null;
   }
 
-  const owner = getPlexOwner(db);
+  const owner = getPlexOwnerProfile(db);
   if (!owner || owner.plexId !== row.plexId) return null;
 
   // Resolve avatar from image_cache — local path only, no external URL fallback
@@ -254,17 +267,25 @@ export function calculateHistoryRetentionEvents(settings: AppSettings): number {
 // -------------------------------------------------------------------------
 
 export function getPlexSettings(db: Database.Database): PlexSettingsInput | null {
-  return getSetting<PlexSettingsInput>(db, "plex");
+  const settings = getSetting<PlexSettingsInput>(db, "plex");
+  if (!settings?.serverUrl) return null;
+  return {
+    ...settings, token: decryptCredential(db, "plex.token", settings.machineIdentifier ?? "", settings.token ?? "")
+  };
 }
 
 export function savePlexSettings(db: Database.Database, input: PlexSettingsInput): void {
-  setSetting(db, "plex", input);
+  setSetting(db, "plex", {
+    ...input, token: encryptCredential(db, "plex.token", input.machineIdentifier ?? "", input.token)
+  });
 }
 
-export function updatePlexSettingsToken(db: Database.Database, token: string): void {
-  const settings = getPlexSettings(db);
-  if (!settings) return;
-  savePlexSettings(db, { ...settings, token });
+export function replacePlexOwnerToken(db: Database.Database, owner: PlexOwnerRecord): void {
+  db.transaction(() => {
+    savePlexOwner(db, owner);
+    const settings = getSetting<PlexSettingsInput>(db, "plex");
+    if (settings) savePlexSettings(db, { ...settings, token: owner.plexToken });
+  })();
 }
 
 // -------------------------------------------------------------------------
@@ -290,33 +311,53 @@ const defaultSeerrSettings: SeerrStoredSettings = {
   serviceAccountSeerrUserId: null
 };
 
-export function getSeerrSettings(db: Database.Database): SeerrStoredSettings {
-  const stored = getSetting<SeerrStoredSettings>(db, "seerr");
-  return { ...defaultSeerrSettings, ...stored };
+export type SeerrConfiguration = Omit<SeerrStoredSettings, "apiKey">;
+
+function readStoredSeerrSettings(db: Database.Database): SeerrStoredSettings {
+  return { ...defaultSeerrSettings, ...getSetting<SeerrStoredSettings>(db, "seerr") };
+}
+
+export function getSeerrSettings(db: Database.Database): SeerrConfiguration {
+  const { enabled, baseUrl, autoRequestEnabled, useServiceAccount, serviceAccountSeerrUserId } = readStoredSeerrSettings(db);
+  return { enabled, baseUrl, autoRequestEnabled, useServiceAccount, serviceAccountSeerrUserId };
+}
+
+export function getSeerrApiKey(db: Database.Database): string {
+  return decryptCredential(db, "seerr.apiKey", "global", readStoredSeerrSettings(db).apiKey ?? "");
+}
+
+export function credentialConfigured(read: () => string): boolean {
+  try {
+    return Boolean(read());
+  } catch (err) {
+    if (!(err instanceof CredentialStorageError)) throw err;
+    return false;
+  }
 }
 
 export function saveSeerrSettings(db: Database.Database, settings: SeerrStoredSettings): void {
-  setSetting(db, "seerr", settings);
+  setSetting(db, "seerr", { ...settings, apiKey: encryptCredential(db, "seerr.apiKey", "global", settings.apiKey) });
 }
 
-export function updateSeerrSettings(
-  db: Database.Database,
-  patch: Partial<SeerrStoredSettings>
-): SeerrStoredSettings {
-  const current = getSeerrSettings(db);
-  const next: SeerrStoredSettings = { ...current, ...patch };
-  setSetting(db, "seerr", next);
-  return next;
+export function updateSeerrSettings(db: Database.Database, patch: Partial<SeerrStoredSettings>): void {
+  const next = { ...readStoredSeerrSettings(db), ...patch };
+  if (patch.apiKey !== undefined) {
+    saveSeerrSettings(db, next);
+  } else {
+    // Metadata edits preserve the stored envelope without needing to open it.
+    setSetting(db, "seerr", next);
+  }
 }
 
 export function getPlexSettingsView(db: Database.Database): PlexSettingsView | null {
-  const settings = getPlexSettings(db);
-  if (!settings) return null;
-  const url = new URL(settings.serverUrl);
+  const settings = getSetting<PlexSettingsInput>(db, "plex");
+  if (!settings?.serverUrl) return null;
+  const url = parseConnectionUrl(settings.serverUrl);
+  if (!url) return null;
   return {
     serverUrl: settings.serverUrl,
     machineIdentifier: settings.machineIdentifier,
-    tokenConfigured: Boolean(settings.token),
+    tokenConfigured: credentialConfigured(() => getPlexSettings(db)?.token ?? ""),
     hostname: url.hostname,
     port: Number(url.port || (url.protocol === "https:" ? "443" : "80")),
     useSsl: url.protocol === "https:"
