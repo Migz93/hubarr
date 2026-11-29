@@ -96,8 +96,10 @@ test("integration routes return connection metadata and recover from unreadable 
     });
     assert.equal((await request("/api/settings/plex/save", "POST", connection)).status, 200);
 
-    const seerr = { baseUrl: "http://seerr.example:5055", apiKey: "fixture-seerr-key" };
-    assert.equal((await request("/api/settings/seerr", "PATCH", seerr)).data.apiKeyConfigured, true);
+    const seerr = { enabled: true, baseUrl: "http://seerr.example:5055", apiKey: "fixture-seerr-key" };
+    const savedSeerr = await request("/api/settings/seerr", "PATCH", seerr);
+    assert.equal(savedSeerr.data.enabled, true);
+    assert.equal(savedSeerr.data.apiKeyConfigured, true);
     assert.deepEqual((await request("/api/settings/seerr/test", "POST", {})).data, { ok: true, version: "3.1", userCount: 1 });
     assert.equal(calls.at(-1)?.token, seerr.apiKey);
 
@@ -129,9 +131,12 @@ test("integration routes return connection metadata and recover from unreadable 
     assert.equal(seerrWithoutKey.status, 400);
     assert.match(seerrWithoutKey.data.error, /could not be decrypted/);
     assert.equal((await request("/api/settings/seerr/test", "POST", { apiKey: "fixture-seerr-key-override" })).status, 200);
-    const damagedSeerrRow = select.get("seerr");
+    const beforeDisable = JSON.parse(select.get("seerr") as string);
+    assert.equal(beforeDisable.enabled, true);
     assert.equal((await request("/api/settings/seerr", "PATCH", { enabled: false })).status, 200);
-    assert.equal(select.get("seerr"), damagedSeerrRow);
+    const afterDisable = JSON.parse(select.get("seerr") as string);
+    assert.equal(afterDisable.enabled, false);
+    assert.equal(afterDisable.apiKey, beforeDisable.apiKey);
     assert.equal((await request("/api/settings/seerr", "PATCH", { apiKey: "fixture-seerr-key-2" })).data.apiKeyConfigured, true);
     assert.equal(db.getSeerrApiKey(), "fixture-seerr-key-2");
 
