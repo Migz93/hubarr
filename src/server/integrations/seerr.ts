@@ -129,6 +129,7 @@ export class SeerrIntegration {
       response = await fetch(this.request(path, {
         ...init,
         headers: { ...this.headers, ...init.headers },
+        redirect: "error",
         signal: AbortSignal.timeout(SeerrIntegration.REQUEST_TIMEOUT_MS)
       }));
     } catch {
@@ -142,8 +143,14 @@ export class SeerrIntegration {
   }
 
   private async readJson<T>(response: Response): Promise<T> {
+    let body: string;
     try {
-      return await response.json() as T;
+      body = await response.text();
+    } catch {
+      throw new Error("Could not read the Seerr response body.");
+    }
+    try {
+      return JSON.parse(body) as T;
     } catch {
       throw new Error("Seerr returned invalid JSON.");
     }

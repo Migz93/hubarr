@@ -9,3 +9,13 @@ export function parseConnectionUrl(raw: string): URL | null {
     return null;
   }
 }
+
+export function buildManualPlexUrl(host: unknown, port: unknown, useSsl: unknown): URL | null {
+  const hostname = typeof host === "string" ? host.trim() : "";
+  if (!hostname || /[\s/\\?#@%]/.test(hostname) ||
+      typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return null;
+  }
+  const authority = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname;
+  return parseConnectionUrl(`${useSsl ? "https" : "http"}://${authority}:${port}`);
+}

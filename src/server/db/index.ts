@@ -455,6 +455,11 @@ export class HubarrDatabase {
     return settingsRepo.getSeerrSettings(this.db);
   }
 
+  getSeerrSettingsRevision(): string | null {
+    const stored = this.db.prepare("SELECT value FROM settings WHERE key = 'seerr'").pluck().get() as string | undefined;
+    return stored ?? null;
+  }
+
   getSeerrApiKey(): string {
     return settingsRepo.getSeerrApiKey(this.db);
   }

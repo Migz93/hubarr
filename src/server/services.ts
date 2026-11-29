@@ -2102,43 +2102,43 @@ export class HubarrServices {
       return { removed: 0, skipped: 1 };
     }
 
-    const selfUser = this.db.listUsers().find((user) => user.isSelf);
-    const owner = this.db.getPlexOwner();
-    if (!selfUser || !owner) {
-      this.db.addSyncRunItem(runId, "watchlist.cleanup.skipped", "success", {
-        reason: "missing-admin-user",
-        message: "Admin/self user is not configured."
-      });
-      this.db.completeSyncRun(runId, "success", "Watchlist Cleanup skipped: admin user is not configured.", null, "no_changes");
-      return { removed: 0, skipped: 1 };
-    }
-
-    const plex = this.getPlexIntegration();
-    const selfServerAccountId = await this.resolveSelfServerAccountId(plex, selfUser.username);
-    const items = this.db.getWatchlistItems(selfUser.id)
-      .filter((item) => item.type === "movie" ? cleanupMovies : cleanupShows);
-    let removed = 0;
-    let skipped = 0;
-    let failed = 0;
-
-    const logDecision = (
-      level: "info" | "warn" | "error",
-      message: string,
-      item: WatchlistItem,
-      meta: Record<string, unknown>
-    ) => {
-      this.logger[level](message, {
-        userId: selfUser.id,
-        title: item.title,
-        type: item.type,
-        plexItemId: item.plexItemId,
-        matchedRatingKey: item.matchedRatingKey,
-        addedAt: item.addedAt,
-        ...meta
-      });
-    };
-
     try {
+      const selfUser = this.db.listUsers().find((user) => user.isSelf);
+      const owner = this.db.getPlexOwner();
+      if (!selfUser || !owner) {
+        this.db.addSyncRunItem(runId, "watchlist.cleanup.skipped", "success", {
+          reason: "missing-admin-user",
+          message: "Admin/self user is not configured."
+        });
+        this.db.completeSyncRun(runId, "success", "Watchlist Cleanup skipped: admin user is not configured.", null, "no_changes");
+        return { removed: 0, skipped: 1 };
+      }
+
+      const plex = this.getPlexIntegration();
+      const selfServerAccountId = await this.resolveSelfServerAccountId(plex, selfUser.username);
+      const items = this.db.getWatchlistItems(selfUser.id)
+        .filter((item) => item.type === "movie" ? cleanupMovies : cleanupShows);
+      let removed = 0;
+      let skipped = 0;
+      let failed = 0;
+
+      const logDecision = (
+        level: "info" | "warn" | "error",
+        message: string,
+        item: WatchlistItem,
+        meta: Record<string, unknown>
+      ) => {
+        this.logger[level](message, {
+          userId: selfUser.id,
+          title: item.title,
+          type: item.type,
+          plexItemId: item.plexItemId,
+          matchedRatingKey: item.matchedRatingKey,
+          addedAt: item.addedAt,
+          ...meta
+        });
+      };
+
       for (const item of items) {
         const details = { plexItemId: item.plexItemId, title: item.title, type: item.type, addedAt: item.addedAt };
 

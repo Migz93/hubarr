@@ -883,7 +883,7 @@ export class PlexIntegration {
   async validate() {
     const request = { redirect: "error", signal: AbortSignal.timeout(10_000) } as const;
     const identity = await this.requestServer<{ MediaContainer?: { machineIdentifier?: string } }>("/identity", request);
-    const libraries = await this.getLibraries(request);
+    const libraries = await this.getLibraries(request, true);
     const machineIdentifier =
       typeof identity?.MediaContainer?.machineIdentifier === "string"
         ? identity.MediaContainer.machineIdentifier
@@ -897,13 +897,18 @@ export class PlexIntegration {
     };
   }
 
-  async getLibraries(init?: RequestInit): Promise<PlexLibrary[]> {
+  async getLibraries(init?: RequestInit, requireContainer = false): Promise<PlexLibrary[]> {
     this.logger.debug("Fetching Plex libraries");
     const response = await this.requestServer<{
       MediaContainer?: { Directory?: Array<{ key: string; title: string; type: "movie" | "show" }> };
     }>("/library/sections", init);
 
-    const libraries = (response.MediaContainer?.Directory || []).filter(
+    const container = response?.MediaContainer;
+    if (requireContainer && (!container || typeof container !== "object" || Array.isArray(container) ||
+        (container.Directory !== undefined && !Array.isArray(container.Directory)))) {
+      throw new Error("The Plex server returned an invalid library response.");
+    }
+    const libraries = (container?.Directory || []).filter(
       (library) => library && typeof library.key === "string" && typeof library.title === "string" &&
         (library.type === "movie" || library.type === "show")
     );

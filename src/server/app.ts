@@ -25,7 +25,7 @@ import { JobScheduler } from "./job-scheduler.js";
 import { Logger } from "./logger.js";
 import { createGlobalRateLimiter, createSignInRateLimiter } from "./rate-limit.js";
 import { ImageCacheService } from "./image-cache.js";
-import { parseConnectionUrl } from "./security/connection-url.js";
+import { buildManualPlexUrl, parseConnectionUrl } from "./security/connection-url.js";
 import { CredentialStorageError } from "./security/credentials.js";
 import { HubarrServices } from "./services.js";
 import { APP_VERSION, BUILD_CHANNEL, BUILD_COMMIT } from "./version.js";
@@ -228,16 +228,13 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       };
     }
 
-    const hostname = typeof payload.hostname === "string" ? payload.hostname.trim() : undefined;
-    const port = payload.port;
-    const useSsl = Boolean(payload.useSsl);
-
-    if (!hostname || !port) {
-      throw new ConnectionInputError("A hostname and port are required for manual configuration.");
+    const url = buildManualPlexUrl(payload.hostname, payload.port, payload.useSsl);
+    if (!url) {
+      throw new ConnectionInputError("Enter a hostname or IP address and a whole-number port from 1 to 65535.");
     }
 
     return {
-      serverUrl: integrationUrl(`${useSsl ? "https" : "http"}://${hostname}:${port}`).href,
+      serverUrl: url.href,
       token: ownerToken,
       machineIdentifier: payload.machineIdentifier ?? "",
       movieLibraryId: "",
@@ -1069,11 +1066,16 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     }
   });
 
-  app.post("/api/settings/plex/repair", requireAuth, async (_req, res) => {
+  app.post("/api/settings/plex/repair", requireAuth, async (req, res) => {
     try {
       const connection = db.getPlexSettingsView();
       if (!connection) {
         throw new ConnectionInputError("Save a Plex server connection in Settings first.");
+      }
+      const expected = req.body as Pick<typeof connection, "serverUrl" | "machineIdentifier"> | undefined;
+      if (expected?.serverUrl !== connection.serverUrl || expected.machineIdentifier !== (connection.machineIdentifier ?? "")) {
+        res.status(409).json({ error: "The saved Plex server has changed. Reload Settings and try again." });
+        return;
       }
 
       let token: string | undefined;
@@ -1581,6 +1583,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   app.patch("/api/settings/seerr", requireAuth, async (req, res) => {
     const body = req.body as SeerrSettingsPatch;
     const current = db.getSeerrSettings();
+    const revision = db.getSeerrSettingsRevision();
     const serviceAccountAvatarUrl = "https://raw.githubusercontent.com/Migz93/hubarr/refs/heads/main/public/logo.png";
 
     const patch: Parameters<typeof db.updateSeerrSettings>[0] = {};
@@ -1607,10 +1610,12 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       try {
         integrationUrl(baseUrl);
         validatedSeerr = services.buildSeerrIntegration(baseUrl, apiKey);
-        // Reconcile permissions on each explicit service-account save.
-        if (body.useServiceAccount === true || (!current.enabled && (patch.useServiceAccount ?? current.useServiceAccount))) {
+        const connectionChanged = baseUrl !== current.baseUrl || patch.apiKey !== undefined;
+        if ((patch.useServiceAccount ?? current.useServiceAccount) &&
+            (body.useServiceAccount === true || !current.enabled || connectionChanged)) {
           patch.serviceAccountSeerrUserId = await validatedSeerr.createOrReconcileServiceAccount(serviceAccountAvatarUrl);
-          logger.info("Seerr service account reconciled on settings save", { seerrUserId: patch.serviceAccountSeerrUserId });
+        } else if (!current.enabled || connectionChanged) {
+          await validatedSeerr.validate();
         }
       } catch (err) {
         const error = connectionError(err, "Could not configure the Seerr connection.");
@@ -1620,7 +1625,14 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       }
     }
 
+    if (db.getSeerrSettingsRevision() !== revision) {
+      res.status(409).json({ error: "Seerr settings changed during validation. Reload Settings and try again." });
+      return;
+    }
     db.updateSeerrSettings(patch);
+    if (patch.serviceAccountSeerrUserId) {
+      logger.info("Seerr service account reconciled on settings save", { seerrUserId: patch.serviceAccountSeerrUserId });
+    }
 
     // Kick off auto-matching whenever settings change and Seerr is enabled.
     if (validatedSeerr) {

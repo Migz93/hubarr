@@ -62,7 +62,7 @@ export default function PlexConfigForm({
   }, [availableServers]);
 
   const trimmedHostname = hostname.trim();
-  const parsedPort = parseInt(port, 10);
+  const parsedPort = Number(port);
   const portValid = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535;
   const manualConfigValid = trimmedHostname.length > 0 && portValid;
 
@@ -116,12 +116,15 @@ export default function PlexConfigForm({
     }
   }
 
-  async function repair(url: string) {
+  async function repair(url: string, connection: PlexSettingsView) {
     setRepairing(true);
     setRepairError(null);
     setRepaired(false);
     try {
-      const result = await apiPost<{ plex: PlexSettingsView | null }>(url, {});
+      const result = await apiPost<{ plex: PlexSettingsView | null }>(url, {
+        serverUrl: connection.serverUrl,
+        machineIdentifier: connection.machineIdentifier ?? ""
+      });
       setRepaired(true);
       onRepaired?.(result.plex);
     } catch (caught) {
@@ -164,13 +167,14 @@ export default function PlexConfigForm({
           <button
             type="button"
             disabled={saving || testing || repairing}
-            onClick={() => void repair(repairUrl)}
+            onClick={() => void repair(repairUrl, initialConfig)}
             className="bg-background-container-high hover:bg-background-bright disabled:opacity-50 text-on-surface text-sm font-semibold rounded-xl px-4 py-2 transition-colors border border-outline-variant/20"
           >
             {repairing ? "Validating..." : "Save Plex connection again"}
           </button>
+          <p className="text-sm text-on-surface-variant">Saved server {initialConfig.serverUrl}</p>
           {repairError && <p role="alert" className="text-sm text-error">{repairError}</p>}
-          {repaired && <p role="status" className="text-sm text-success">Plex connection validated and saved.</p>}
+          {repaired && <p role="status" className="text-sm text-success">Validated and saved the connection to {initialConfig.serverUrl}.</p>}
         </div>
       )}
       <Field htmlFor={settingsLayout ? serverId : undefined} label="Server" hint="Press the button to load available servers">

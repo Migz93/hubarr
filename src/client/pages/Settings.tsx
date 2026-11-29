@@ -113,7 +113,9 @@ export default function Settings() {
               repairUrl="/api/settings/plex/repair"
               saveLabel="Save Plex"
               onSaved={loadSettings}
-              onRepaired={(plex) => setSettings((current) => current ? { ...current, plex } : current)}
+              onRepaired={(plex) => setSettings((current) =>
+                current && current.plex === settings.plex ? { ...current, plex } : current
+              )}
             />
           )}
           {activeTab === "collections" && settings && (
