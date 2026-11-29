@@ -122,6 +122,15 @@ test("integration routes return connection metadata and recover from unreadable 
     }
     reply = "normal";
 
+    const readableConnection = select.get("plex");
+    const normalReauth = await request("/api/auth/plex", "POST", { authToken: "fixture-login-token-3" });
+    assert.equal(normalReauth.status, 200);
+    assert.equal(db.getPlexOwner()?.plexToken, "fixture-login-token-3");
+    assert.equal(select.get("plex"), readableConnection);
+    const repairReadableConnection = await request("/api/settings/plex/repair", "POST");
+    assert.equal(repairReadableConnection.status, 200);
+    assert.equal(db.getPlexSettings()?.token, "fixture-login-token-3");
+
     damage("admin", "plexToken");
     damage("plex", "token");
     damage("seerr", "apiKey");
@@ -166,7 +175,7 @@ test("integration routes return connection metadata and recover from unreadable 
 
     const repair = await request("/api/settings/plex/repair", "POST");
     assert.equal(repair.status, 200);
-    assert.deepEqual(repair.data, { ok: true });
+    assert.equal(repair.data.plex.tokenConfigured, true);
     assert.deepEqual(calls.slice(-2), [
       { pathname: "/identity", token: "fixture-login-token-2" },
       { pathname: "/library/sections", token: "fixture-login-token-2" }

@@ -1100,7 +1100,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
         res.status(409).json({ error: "The Plex account or server changed during validation. Reload Settings and try again." });
         return;
       }
-      res.json({ ok: true });
+      res.json({ plex: db.getPlexSettingsView() });
     } catch (error) {
       const message = connectionError(error, "Could not validate the saved Plex server connection.");
       res.status(400).json({ error: message });

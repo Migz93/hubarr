@@ -25,7 +25,7 @@ export default function PlexConfigForm({
   saveUrl: string;
   testUrl: string;
   onSaved?: (result: PlexConfigResponse) => void | Promise<void>;
-  onRepaired?: () => void | Promise<void>;
+  onRepaired?: (plex: PlexSettingsView | null) => void;
   onBack?: () => void;
   saveLabel?: string;
   settingsLayout?: boolean;
@@ -47,6 +47,7 @@ export default function PlexConfigForm({
   const [saving, setSaving] = useState(false);
   const [repairing, setRepairing] = useState(false);
   const [repairError, setRepairError] = useState<string | null>(null);
+  const [repaired, setRepaired] = useState(false);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
@@ -118,9 +119,11 @@ export default function PlexConfigForm({
   async function repair(url: string) {
     setRepairing(true);
     setRepairError(null);
+    setRepaired(false);
     try {
-      await apiPost(url, {});
-      await onRepaired?.();
+      const result = await apiPost<{ plex: PlexSettingsView | null }>(url, {});
+      setRepaired(true);
+      onRepaired?.(result.plex);
     } catch (caught) {
       setRepairError(caught instanceof Error ? caught.message : String(caught));
     } finally {
@@ -150,12 +153,14 @@ export default function PlexConfigForm({
       wide
       settingsLayout={settingsLayout}
     >
-      {repairUrl && initialConfig && !initialConfig.tokenConfigured && (
+      {repairUrl && initialConfig && (
         <div className="space-y-2">
-          <p className="text-sm text-error">
-            The saved Plex connection credential is unavailable. Save the connection again.
-            If prompted, sign in to Plex again first.
-          </p>
+          {!initialConfig.tokenConfigured && (
+            <p className="text-sm text-error">
+              The saved Plex connection credential is unreadable. Save the connection again.
+              If prompted, sign in to Plex again first.
+            </p>
+          )}
           <button
             type="button"
             disabled={saving || testing || repairing}
@@ -165,6 +170,7 @@ export default function PlexConfigForm({
             {repairing ? "Validating..." : "Save Plex connection again"}
           </button>
           {repairError && <p role="alert" className="text-sm text-error">{repairError}</p>}
+          {repaired && <p role="status" className="text-sm text-success">Plex connection validated and saved.</p>}
         </div>
       )}
       <Field htmlFor={settingsLayout ? serverId : undefined} label="Server" hint="Press the button to load available servers">
