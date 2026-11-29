@@ -102,7 +102,7 @@ export class SeerrIntegration {
     try {
       parsed = new URL(settings.baseUrl);
     } catch {
-      throw new Error(`Invalid Seerr base URL: "${settings.baseUrl}"`);
+      throw new Error("Invalid Seerr base URL.");
     }
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       throw new Error(`Seerr base URL must use http or https, got: ${parsed.protocol}`);
@@ -122,56 +122,55 @@ export class SeerrIntegration {
     return new Request(`${this.baseUrl}/api/v1${path}`, init);
   }
 
-  private async get<T>(path: string): Promise<T> {
-    const res = await fetch(this.request(path, {
-      headers: this.headers,
-      signal: AbortSignal.timeout(SeerrIntegration.REQUEST_TIMEOUT_MS)
-    }));
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new SeerrHttpError(res.status, `Seerr GET ${path} failed: ${res.status} ${res.statusText}${body ? ` — ${body}` : ""}`);
+  private async send(path: string, init: RequestInit = {}): Promise<Response> {
+    const method = init.method ?? "GET";
+    let response: Response;
+    try {
+      response = await fetch(this.request(path, {
+        ...init,
+        headers: { ...this.headers, ...init.headers },
+        redirect: "error",
+        signal: AbortSignal.timeout(SeerrIntegration.REQUEST_TIMEOUT_MS)
+      }));
+    } catch {
+      throw new Error(`Could not reach Seerr for ${method} ${path}.`);
     }
-    return res.json() as Promise<T>;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new SeerrHttpError(response.status, `Seerr ${method} ${path} failed: HTTP ${response.status}.`);
+    }
+    return response;
+  }
+
+  private async readJson<T>(response: Response): Promise<T> {
+    let body: string;
+    try {
+      body = await response.text();
+    } catch {
+      throw new Error("Could not read the Seerr response body.");
+    }
+    try {
+      return JSON.parse(body) as T;
+    } catch {
+      throw new Error("Seerr returned invalid JSON.");
+    }
+  }
+
+  private async get<T>(path: string): Promise<T> {
+    return this.readJson<T>(await this.send(path));
   }
 
   private async post<T>(path: string, body: unknown, extraHeaders?: Record<string, string>): Promise<T> {
-    const res = await fetch(this.request(path, {
-      method: "POST",
-      headers: { ...this.headers, ...extraHeaders },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(SeerrIntegration.REQUEST_TIMEOUT_MS)
-    }));
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new SeerrHttpError(res.status, `Seerr POST ${path} failed: ${res.status} ${res.statusText}${text ? ` — ${text}` : ""}`);
-    }
-    return res.json() as Promise<T>;
+    return this.readJson<T>(await this.send(path, { method: "POST", headers: extraHeaders, body: JSON.stringify(body) }));
   }
 
   private async put<T>(path: string, body: unknown): Promise<T> {
-    const res = await fetch(this.request(path, {
-      method: "PUT",
-      headers: this.headers,
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(SeerrIntegration.REQUEST_TIMEOUT_MS)
-    }));
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new SeerrHttpError(res.status, `Seerr PUT ${path} failed: ${res.status} ${res.statusText}${text ? ` — ${text}` : ""}`);
-    }
-    return res.json() as Promise<T>;
+    return this.readJson<T>(await this.send(path, { method: "PUT", body: JSON.stringify(body) }));
   }
 
   private async delete(path: string): Promise<void> {
-    const res = await fetch(this.request(path, {
-      method: "DELETE",
-      headers: this.headers,
-      signal: AbortSignal.timeout(SeerrIntegration.REQUEST_TIMEOUT_MS)
-    }));
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new SeerrHttpError(res.status, `Seerr DELETE ${path} failed: ${res.status} ${res.statusText}${text ? ` — ${text}` : ""}`);
-    }
+    const response = await this.send(path, { method: "DELETE" });
+    await response.body?.cancel().catch(() => {});
   }
 
   // ---------------------------------------------------------------------------
@@ -181,7 +180,11 @@ export class SeerrIntegration {
   async validate(): Promise<{ version: string; userCount: number }> {
     const status = await this.get<{ version: string }>("/status");
     const users = await this.get<SeerrUsersListResponse>("/user?take=1&skip=0");
-    return { version: status.version ?? "unknown", userCount: users.pageInfo?.count ?? users.results?.length ?? 0 };
+    const count = users?.pageInfo?.count;
+    return {
+      version: typeof status?.version === "string" ? status.version : "unknown",
+      userCount: typeof count === "number" && Number.isSafeInteger(count) ? count : Array.isArray(users?.results) ? users.results.length : 0
+    };
   }
 
   // ---------------------------------------------------------------------------
