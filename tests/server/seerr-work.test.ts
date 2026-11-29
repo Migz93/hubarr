@@ -3,6 +3,7 @@ import path from "node:path";
 import test from "node:test";
 import Database from "better-sqlite3";
 import type { WatchlistItem } from "../../src/shared/types.js";
+import { SeerrIntegration } from "../../src/server/integrations/seerr.js";
 import { HubarrServices } from "../../src/server/services.js";
 import type { ImageCacheService } from "../../src/server/image-cache.js";
 import { createTestDatabase } from "./test-db.js";
@@ -132,6 +133,44 @@ test("Seerr skips unused credentials and preserves request state when its config
     assert.doesNotMatch(JSON.stringify(entries), /haenc:/);
   } finally {
     raw.close();
+    cleanup();
+  }
+});
+
+test("disabling Seerr during a run prevents new requests for later users", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const requesters: number[] = [];
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
+  t.mock.method(SeerrIntegration.prototype, "createRequest", async (_movieId: number, _kind: string, requester: number) => {
+    requesters.push(requester);
+    db.updateSeerrSettings({ enabled: false });
+    return { id: 804 };
+  });
+
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.example", apiKey: "fixture-key",
+      autoRequestEnabled: false, useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([
+      { plexUserId: "plex-first", username: "alice", displayName: "Alice", avatarUrl: null },
+      { plexUserId: "plex-second", username: "bob", displayName: "Bob", avatarUrl: null }
+    ]);
+    for (const [index, user] of db.listUsers().entries()) {
+      db.updateUser(user.id, { enabled: true });
+      db.upsertWatchlistItem(user.id, missingItem(`movie-${index + 1}`, user.displayName));
+      db.upsertSeerrUserLink({
+        userId: user.id, manualSeerrUserId: index + 1, autoRequestEnabledOverride: true
+      });
+    }
+
+    await service.runSeerrRequestSync();
+    assert.deepEqual(requesters, [1]);
+    assert.equal(db.listSeerrRequestStatesForItem("movie-2").length, 0);
+    assert.match(db.listSyncRuns(1)[0]?.summary ?? "", /stopped after 1 of 2/);
+  } finally {
     cleanup();
   }
 });

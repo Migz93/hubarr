@@ -14,6 +14,7 @@ import type {
 import pLimit from "p-limit";
 import { generateCollectionPoster } from "./collection-artwork.js";
 import { HubarrDatabase } from "./db/index.js";
+import type { SeerrStoredSettings } from "./db/settings.js";
 import { ImageCacheService } from "./image-cache.js";
 import { Logger } from "./logger.js";
 import { PlexIntegration, WATCHLIST_DATE_UNKNOWN_SENTINEL, type PlexDiscoverEpisodeRef, type PlexEpisodeRef, type PlexLibraryItemMatch, type ResolvedWatchlistItem } from "./integrations/plex.js";
@@ -3278,15 +3279,11 @@ export class HubarrServices {
   // Seerr
   // ---------------------------------------------------------------------------
 
-  getSeerrIntegration(): SeerrIntegration | null {
+  private getConfiguredSeerrSettings(): SeerrStoredSettings | null {
     const settings = this.db.getSeerrSettings();
     if (!settings.enabled || !settings.baseUrl) return null;
     const apiKey = this.db.getSeerrApiKey();
-    if (!apiKey) return null;
-    return new SeerrIntegration(
-      { baseUrl: settings.baseUrl, apiKey },
-      this.logger
-    );
+    return apiKey ? { ...settings, apiKey } : null;
   }
 
   isSeerrRequestSyncRunning(): boolean {
@@ -3366,9 +3363,8 @@ export class HubarrServices {
     });
 
     try {
-      const seerrSettings = this.db.getSeerrSettings();
-      const apiKey = seerrSettings.enabled && seerrSettings.baseUrl ? this.db.getSeerrApiKey() : "";
-      if (!apiKey) {
+      let connection = this.getConfiguredSeerrSettings();
+      if (!connection) {
         this.db.completeSyncRun(runId, "success", "Seerr request sync skipped: Seerr is not configured.", null, "no_changes");
         this.db.saveJobRunState("seerr-request-sync", {
           lastRunAt: new Date().toISOString(),
@@ -3398,16 +3394,20 @@ export class HubarrServices {
         requireAutoRequest
       });
 
-      const connection = { ...seerrSettings, apiKey };
       for (const entry of work) {
+        // A settings edit can take effect while the previous user's requests are in flight.
+        if (processedUsers > 0) connection = this.getConfiguredSeerrSettings();
+        if (!connection) break;
         await this.processSeerrRequestsForUser(entry.user, entry.items, runId, { requireAutoRequest }, connection);
         processedUsers++;
         this.updateRunProgressSummary(runId, "seerr", processedUsers, work.length);
       }
 
-      const summary = itemCount > 0
-        ? `Seerr request sync finished for ${work.length} user(s) and ${itemCount} missing item(s).`
-        : "Seerr request sync: 0 missing items.";
+      const summary = processedUsers < work.length
+        ? `Seerr request sync stopped after ${processedUsers} of ${work.length} user(s) because Seerr is no longer configured.`
+        : itemCount > 0
+          ? `Seerr request sync finished for ${work.length} user(s) and ${itemCount} missing item(s).`
+          : "Seerr request sync: 0 missing items.";
       this.db.completeSyncRun(runId, "success", summary, null, this.classifySyncRunActivity(runId));
       this.db.saveJobRunState("seerr-request-sync", {
         lastRunAt: new Date().toISOString(),
@@ -3416,7 +3416,7 @@ export class HubarrServices {
       this.logger.info("Seerr request sync complete", {
         mode: scope.mode,
         triggeredBy: scope.triggeredBy,
-        userCount: work.length,
+        userCount: processedUsers,
         itemCount,
         durationMs: Date.now() - startedAt
       });
@@ -3484,7 +3484,7 @@ export class HubarrServices {
     missingItems: WatchlistItem[],
     runId: number,
     options: SeerrRequestProcessingOptions,
-    seerrSettings: ReturnType<HubarrDatabase["getSeerrSettings"]> & { apiKey: string }
+    seerrSettings: SeerrStoredSettings
   ): Promise<void> {
     const link = this.db.getSeerrUserLink(friend.id);
 
@@ -3715,9 +3715,8 @@ export class HubarrServices {
     seerrRequestId: number | null;
     error?: string;
   }> {
-    const seerrSettings = this.db.getSeerrSettings();
-    const seerr = this.getSeerrIntegration();
-    if (!seerr) {
+    const seerrSettings = this.getConfiguredSeerrSettings();
+    if (!seerrSettings) {
       throw new Error("Seerr integration is not configured.");
     }
 
@@ -3746,6 +3745,7 @@ export class HubarrServices {
       ? seerrSettings.serviceAccountSeerrUserId
       : requesterSeerrUserId;
 
+    const seerr = this.buildSeerrIntegration(seerrSettings.baseUrl, seerrSettings.apiKey);
     const result = await seerr.checkAndRequest(
       tmdbId,
       item.type,
