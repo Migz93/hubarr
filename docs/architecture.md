@@ -76,8 +76,11 @@ selected Plex server, and the Seerr API key with AES-256-GCM. Each write uses
 a fresh nonce. Authentication binds the encrypted value to its field and
 Plex account, Plex server, or global Seerr setting. The credential key is
 stored in SQLite and is separate from the cookie-signing key. Settings show
-whether a usable credential is present. Sign in again with Plex or replace
-the Seerr API key in Settings if an individual stored value becomes unreadable.
+whether a usable credential is present. Sign in again to replace the Plex
+account token. If the server token is unreadable, select **Save Plex connection
+again** in Settings. Hubarr validates the account token against the saved
+server before replacing its credential. Replace an unreadable Seerr API key
+in Settings.
 
 A consistent database backup contains the credential key and ciphertext
 together. Treat a full copy as sensitive. See

@@ -15,17 +15,21 @@ export default function PlexConfigForm({
   saveUrl,
   testUrl,
   onSaved,
+  onRepaired,
   onBack,
   settingsLayout = false,
+  repairUrl,
   saveLabel = "Save Plex"
 }: {
   initialConfig: PlexSettingsView | null;
   saveUrl: string;
   testUrl: string;
   onSaved?: (result: PlexConfigResponse) => void | Promise<void>;
+  onRepaired?: () => void | Promise<void>;
   onBack?: () => void;
   saveLabel?: string;
   settingsLayout?: boolean;
+  repairUrl?: string;
 }) {
   const serverId = useId();
   const hostnameId = useId();
@@ -41,6 +45,8 @@ export default function PlexConfigForm({
   const [port, setPort] = useState(String(initialConfig?.port ?? 32400));
   const [useSsl, setUseSsl] = useState(initialConfig?.useSsl ?? false);
   const [saving, setSaving] = useState(false);
+  const [repairing, setRepairing] = useState(false);
+  const [repairError, setRepairError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
@@ -109,6 +115,19 @@ export default function PlexConfigForm({
     }
   }
 
+  async function repair(url: string) {
+    setRepairing(true);
+    setRepairError(null);
+    try {
+      await apiPost(url, {});
+      await onRepaired?.();
+    } catch (caught) {
+      setRepairError(caught instanceof Error ? caught.message : String(caught));
+    } finally {
+      setRepairing(false);
+    }
+  }
+
   async function save() {
     setSaving(true);
     setSuccess(false);
@@ -131,6 +150,23 @@ export default function PlexConfigForm({
       wide
       settingsLayout={settingsLayout}
     >
+      {repairUrl && initialConfig && !initialConfig.tokenConfigured && (
+        <div className="space-y-2">
+          <p className="text-sm text-error">
+            The saved Plex connection credential is unavailable. Save the connection again.
+            If prompted, sign in to Plex again first.
+          </p>
+          <button
+            type="button"
+            disabled={saving || testing || repairing}
+            onClick={() => void repair(repairUrl)}
+            className="bg-background-container-high hover:bg-background-bright disabled:opacity-50 text-on-surface text-sm font-semibold rounded-xl px-4 py-2 transition-colors border border-outline-variant/20"
+          >
+            {repairing ? "Validating..." : "Save Plex connection again"}
+          </button>
+          {repairError && <p role="alert" className="text-sm text-error">{repairError}</p>}
+        </div>
+      )}
       <Field htmlFor={settingsLayout ? serverId : undefined} label="Server" hint="Press the button to load available servers">
         <div className="grid grid-cols-[1fr_auto] gap-2 items-stretch">
           <SelectInput
@@ -220,7 +256,7 @@ export default function PlexConfigForm({
           <button
             type="button"
             onClick={() => void testConnection()}
-            disabled={testing || (!selectedServerUri && !manualConfigValid)}
+            disabled={repairing || testing || (!selectedServerUri && !manualConfigValid)}
             className="bg-background-container-high hover:bg-background-bright disabled:opacity-50 text-on-surface text-sm font-semibold rounded-xl px-4 py-2 transition-colors border border-outline-variant/20"
           >
             {testing ? "Testing..." : "Test Connection"}
@@ -236,7 +272,7 @@ export default function PlexConfigForm({
           {error && <span className="text-error text-sm">{error}</span>}
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || repairing}
             onClick={() => void save()}
             className="flex items-center gap-2 bg-primary-dim hover:bg-primary disabled:opacity-50 text-on-surface text-sm font-semibold rounded-xl px-4 py-2 transition-colors"
           >

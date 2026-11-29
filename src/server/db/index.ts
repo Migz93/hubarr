@@ -137,8 +137,12 @@ export class HubarrDatabase {
     settingsRepo.savePlexSettings(this.db, input);
   }
 
-  replacePlexOwnerToken(owner: PlexOwnerRecord): void {
-    settingsRepo.replacePlexOwnerToken(this.db, owner);
+  repairPlexConnectionToken(
+    expected: Pick<PlexSettingsInput, "serverUrl" | "machineIdentifier">,
+    machineIdentifier: string,
+    token: string
+  ): boolean {
+    return settingsRepo.repairPlexConnectionToken(this.db, expected, machineIdentifier, token);
   }
 
   getPlexSettingsView(): PlexSettingsView | null {

@@ -881,8 +881,9 @@ export class PlexIntegration {
   }
 
   async validate() {
-    const identity = await this.requestServer<{ MediaContainer?: { machineIdentifier?: string } }>("/identity");
-    const libraries = await this.getLibraries();
+    const request = { redirect: "error", signal: AbortSignal.timeout(10_000) } as const;
+    const identity = await this.requestServer<{ MediaContainer?: { machineIdentifier?: string } }>("/identity", request);
+    const libraries = await this.getLibraries(request);
     const machineIdentifier =
       typeof identity?.MediaContainer?.machineIdentifier === "string"
         ? identity.MediaContainer.machineIdentifier
@@ -896,11 +897,11 @@ export class PlexIntegration {
     };
   }
 
-  async getLibraries(): Promise<PlexLibrary[]> {
+  async getLibraries(init?: RequestInit): Promise<PlexLibrary[]> {
     this.logger.debug("Fetching Plex libraries");
     const response = await this.requestServer<{
       MediaContainer?: { Directory?: Array<{ key: string; title: string; type: "movie" | "show" }> };
-    }>("/library/sections");
+    }>("/library/sections", init);
 
     const libraries = (response.MediaContainer?.Directory || []).filter(
       (library) => library && typeof library.key === "string" && typeof library.title === "string" &&

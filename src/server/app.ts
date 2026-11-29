@@ -367,7 +367,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       return;
     } else {
       // Owner re-authenticating — update their stored token and refresh email
-      db.replacePlexOwnerToken({ ...existingOwner, plexToken: account.plexToken, email: account.email });
+      db.savePlexOwner({ ...existingOwner, plexToken: account.plexToken, email: account.email });
       logger.info("Plex owner re-authenticated", { plexId: account.plexId, username: account.username });
     }
 
@@ -1065,6 +1065,44 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     } catch (error) {
       const message = connectionError(error, "Could not connect to the Plex server.");
       logger.warn("Plex settings save failed", { error: message });
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.post("/api/settings/plex/repair", requireAuth, async (_req, res) => {
+    try {
+      const connection = db.getPlexSettingsView();
+      if (!connection) {
+        throw new ConnectionInputError("Save a Plex server connection in Settings first.");
+      }
+
+      let token: string | undefined;
+      try {
+        token = db.getPlexOwner()?.plexToken;
+      } catch (error) {
+        if (!(error instanceof CredentialStorageError)) throw error;
+      }
+      if (!token) {
+        throw new ConnectionInputError("Sign in to Plex again, then retry the connection repair.");
+      }
+
+      const { machineIdentifier } = await services.validatePlexSettings({
+        serverUrl: connection.serverUrl,
+        machineIdentifier: "",
+        token,
+        movieLibraryId: "",
+        showLibraryId: ""
+      });
+      if (!machineIdentifier || (connection.machineIdentifier && machineIdentifier !== connection.machineIdentifier)) {
+        throw new ConnectionInputError("The Plex server identity could not be verified. Check the saved server address.");
+      }
+      if (!db.repairPlexConnectionToken(connection, machineIdentifier, token)) {
+        res.status(409).json({ error: "The Plex account or server changed during validation. Reload Settings and try again." });
+        return;
+      }
+      res.json({ ok: true });
+    } catch (error) {
+      const message = connectionError(error, "Could not validate the saved Plex server connection.");
       res.status(400).json({ error: message });
     }
   });

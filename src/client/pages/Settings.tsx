@@ -110,10 +110,10 @@ export default function Settings() {
               initialConfig={settings.plex}
               saveUrl="/api/settings/plex/save"
               testUrl="/api/settings/plex/test"
+              repairUrl="/api/settings/plex/repair"
               saveLabel="Save Plex"
-              onSaved={async () => {
-                await loadSettings();
-              }}
+              onSaved={loadSettings}
+              onRepaired={loadSettings}
             />
           )}
           {activeTab === "collections" && settings && (

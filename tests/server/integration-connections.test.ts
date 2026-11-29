@@ -24,6 +24,8 @@ test("integration routes return connection metadata and recover from unreadable 
   const cookieFrom = (response: Response) => response.headers.get("set-cookie")?.split(";")[0] ?? "";
   let cookie = "";
   let reply: "normal" | "http-error" | "malformed" = "normal";
+  let rejectPlexLibraryAccess = false;
+  let plexMachineIdentifier = "fixture-server";
   const upstreamSecrets = {
     accessToken: "mock-upstream-access", refreshToken: "mock-upstream-refresh"
   };
@@ -44,8 +46,9 @@ test("integration routes return connection metadata and recover from unreadable 
       case "/users/account.json":
         return Response.json({ user: { id: "owner", username: "reader", ...upstreamSecrets } });
       case "/identity":
-        return Response.json({ MediaContainer: { machineIdentifier: "fixture-server", ...upstreamSecrets } });
+        return Response.json({ MediaContainer: { machineIdentifier: plexMachineIdentifier, ...upstreamSecrets } });
       case "/library/sections":
+        if (rejectPlexLibraryAccess) return new Response(null, { status: 401 });
         return Response.json({ MediaContainer: { Directory: [{ key: "1", title: "Movies", type: "movie", ...upstreamSecrets }] } });
       case "/api/v2/resources":
         return Response.json([{
@@ -127,6 +130,9 @@ test("integration routes return connection metadata and recover from unreadable 
     assert.equal(settings.data.plex.tokenConfigured, false);
     assert.equal(settings.data.seerr.apiKeyConfigured, false);
     assert.equal((await request("/api/auth/session")).data.authenticated, true);
+    const repairWithoutOwnerToken = await request("/api/settings/plex/repair", "POST");
+    assert.equal(repairWithoutOwnerToken.status, 400);
+    assert.match(repairWithoutOwnerToken.data.error, /Sign in to Plex again/);
     const seerrWithoutKey = await request("/api/settings/seerr/test", "POST", {});
     assert.equal(seerrWithoutKey.status, 400);
     assert.match(seerrWithoutKey.data.error, /could not be decrypted/);
@@ -140,10 +146,33 @@ test("integration routes return connection metadata and recover from unreadable 
     assert.equal((await request("/api/settings/seerr", "PATCH", { apiKey: "fixture-seerr-key-2" })).data.apiKeyConfigured, true);
     assert.equal(db.getSeerrApiKey(), "fixture-seerr-key-2");
 
+    const originalConnection = select.get("plex");
     const reauth = await request("/api/auth/plex", "POST", { authToken: "fixture-login-token-2" });
     assert.equal(reauth.status, 200);
     assert.equal(db.getPlexOwner()?.plexToken, "fixture-login-token-2");
+    assert.equal(select.get("plex"), originalConnection);
+
+    rejectPlexLibraryAccess = true;
+    assert.equal((await request("/api/settings/plex/repair", "POST")).status, 400);
+    assert.equal(select.get("plex"), originalConnection);
+    rejectPlexLibraryAccess = false;
+
+    plexMachineIdentifier = "different-server";
+    const wrongServer = await request("/api/settings/plex/repair", "POST");
+    assert.equal(wrongServer.status, 400);
+    assert.match(wrongServer.data.error, /identity could not be verified/);
+    assert.equal(select.get("plex"), originalConnection);
+    plexMachineIdentifier = "fixture-server";
+
+    const repair = await request("/api/settings/plex/repair", "POST");
+    assert.equal(repair.status, 200);
+    assert.deepEqual(repair.data, { ok: true });
+    assert.deepEqual(calls.slice(-2), [
+      { pathname: "/identity", token: "fixture-login-token-2" },
+      { pathname: "/library/sections", token: "fixture-login-token-2" }
+    ]);
     assert.equal(db.getPlexSettings()?.token, "fixture-login-token-2");
+    assert.equal((await request("/api/settings")).data.plex.tokenConfigured, true);
     const ownerAfter = JSON.parse(select.get("admin") as string);
     const plexAfter = JSON.parse(select.get("plex") as string);
     assert.match(ownerAfter.plexToken, /^haenc:v1:/);

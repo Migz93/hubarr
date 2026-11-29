@@ -280,11 +280,21 @@ export function savePlexSettings(db: Database.Database, input: PlexSettingsInput
   });
 }
 
-export function replacePlexOwnerToken(db: Database.Database, owner: PlexOwnerRecord): void {
-  db.transaction(() => {
-    savePlexOwner(db, owner);
+export function repairPlexConnectionToken(
+  db: Database.Database,
+  expected: Pick<PlexSettingsInput, "serverUrl" | "machineIdentifier">,
+  machineIdentifier: string,
+  token: string
+): boolean {
+  return db.transaction(() => {
     const settings = getSetting<PlexSettingsInput>(db, "plex");
-    if (settings) savePlexSettings(db, { ...settings, token: owner.plexToken });
+    if (!settings || settings.serverUrl !== expected.serverUrl ||
+        settings.machineIdentifier !== expected.machineIdentifier ||
+        getPlexOwner(db)?.plexToken !== token) {
+      return false;
+    }
+    savePlexSettings(db, { ...settings, machineIdentifier, token });
+    return true;
   })();
 }
 

@@ -168,7 +168,7 @@ instance.
 | `tests/server/collection-order-validation.test.ts` | Collection ordering is republished when live order drifts, and validation failures retain retry state and history |
 | `tests/server/config.test.ts` | Runtime log-level configuration accepts supported levels and safely falls back for invalid values |
 | `tests/server/credential-migration.test.ts` | Credential migration rolls back atomically and a SQLite backup restores the key, credentials and sessions together |
-| `tests/server/integration-connections.test.ts` | Plex and Seerr connection routes limit responses to metadata, keep errors sanitized and allow replacement of unreadable credentials |
+| `tests/server/integration-connections.test.ts` | Plex and Seerr return safe connection metadata, and Plex server repair verifies the saved server before replacing its credential |
 | `tests/server/dashboard.test.ts` | Dashboard GUID merge chains collapse duplicates without merging movies and shows |
 | `tests/server/disabled-user-cleanup.test.ts` | Disabled-user collection cleanup handles Plex, database-only fallback, bulk scans, and deletion failures safely |
 | `tests/server/history-progress.test.ts` | Running history summaries refresh and activity filtering separates changes from no-change runs |
