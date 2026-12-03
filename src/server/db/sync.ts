@@ -114,7 +114,7 @@ export function addSyncRunItem(
 export function listSyncRuns(db: Database.Database, limit = 10): SyncRun[] {
   return db
     .prepare(
-      "SELECT id, kind, status, activity, started_at AS startedAt, completed_at AS completedAt, summary, error FROM sync_runs ORDER BY started_at DESC LIMIT ?"
+      "SELECT id, kind, status, activity, started_at AS startedAt, completed_at AS completedAt, summary, error FROM sync_runs ORDER BY started_at DESC, id DESC LIMIT ?"
     )
     .all(limit) as SyncRun[];
 }
@@ -154,7 +154,7 @@ export function listSyncRunsPaginated(
 
   const total = (db.prepare(`SELECT COUNT(*) AS count FROM sync_runs ${where}`).get(...params) as { count: number }).count;
   const results = db
-    .prepare(`SELECT id, kind, status, activity, started_at AS startedAt, completed_at AS completedAt, summary, error FROM sync_runs ${where} ORDER BY started_at DESC LIMIT ? OFFSET ?`)
+    .prepare(`SELECT id, kind, status, activity, started_at AS startedAt, completed_at AS completedAt, summary, error FROM sync_runs ${where} ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`)
     .all(...params, pageSize, offset) as SyncRun[];
 
   return { results, total };
