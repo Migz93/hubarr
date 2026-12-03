@@ -124,11 +124,19 @@ test("Seerr skips unused credentials and preserves request state when its config
     assert.equal(readKey.mock.callCount(), 0);
 
     set.run(JSON.stringify({ ...config, enabled: true }));
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
     const full = await service.runFullSync();
-    assert.equal(full?.status, "success");
+    assert.ok(full);
+    assert.equal(full.status, "success");
     assert.equal(publish.mock.callCount(), 1);
     assert.equal(readKey.mock.callCount(), 1);
-    assert.equal(db.listSyncRuns(1)[0]?.status, "error");
+
+    const seerr = db.listSyncRuns().find((run) => run.kind === "seerr" && run.id > full.id);
+    assert.ok(seerr);
+    assert.equal(seerr.status, "error");
+    assert.equal(seerr.startedAt, full.startedAt);
+    assert.equal(db.listSyncRuns(1)[0]?.id, seerr.id);
+    assert.equal(db.listSyncRunsPaginated({ page: 1, pageSize: 1 }).results[0]?.id, seerr.id);
     assert.deepEqual(db.listSeerrRequestStatesForItem("movie-804"), before);
     assert.doesNotMatch(JSON.stringify(entries), /haenc:/);
   } finally {
