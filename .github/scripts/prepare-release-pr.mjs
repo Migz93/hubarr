@@ -51,8 +51,8 @@ async function report(text) {
   if (GITHUB_STEP_SUMMARY) await appendFile(GITHUB_STEP_SUMMARY, `${text}\n`);
 }
 
-function isManagedDraft(pull) {
-  return pull.draft && pull.body?.includes(draftMarker);
+function isManagedDraft(pull, comment) {
+  return pull.draft && (comment || pull.body?.includes(draftMarker));
 }
 
 async function findSummaryComment(pull) {
@@ -101,11 +101,11 @@ async function prepareRelease() {
   ].join('\n');
   const open = await (await request(`/pulls?state=open&base=main&head=${encodeURIComponent(`${owner}:develop`)}`)).json();
   const existing = open.find((pull) => pull.head.repo?.full_name.toLowerCase() === GITHUB_REPOSITORY.toLowerCase());
-  if (existing && !isManagedDraft(existing)) return report(`Release PR #${existing.number} is already open.\n\n${summary}`);
+  const comment = existing?.draft && await findSummaryComment(existing);
+  if (existing && !isManagedDraft(existing, comment)) return report(`Release PR #${existing.number} is already open.\n\n${summary}`);
   if (!existing && reasons.length === 0) return report(`No release threshold met.\n\n${summary}`);
 
   const body = [commentMarker, summary, '', 'Updated by the Hubarr release promotion workflow.'].join('\n');
-  const comment = existing && await findSummaryComment(existing);
   if (comment?.body === body) return report(`The draft release PR #${existing.number} is current.\n\n${summary}`);
 
   const decision = existing ? `Refresh the summary comment on draft #${existing.number}` : `Open a draft because ${reasons.join(' or ')}`;
@@ -120,7 +120,7 @@ async function prepareRelease() {
   let pull;
   if (existing) {
     pull = await (await request(`/pulls/${existing.number}`)).json();
-    if (pull.state !== 'open' || !isManagedDraft(pull) || pull.base.ref !== 'main' || pull.head.ref !== 'develop') {
+    if (pull.state !== 'open' || !isManagedDraft(pull, comment) || pull.base.ref !== 'main' || pull.head.ref !== 'develop') {
       return report(`Release PR #${existing.number} changed during this run.\n\n${summary}`);
     }
 
