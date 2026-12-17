@@ -3,15 +3,16 @@ import process from 'node:process';
 import { appendFile } from 'node:fs/promises';
 
 const { GITHUB_REPOSITORY, GITHUB_STEP_SUMMARY, GH_TOKEN, PROMOTION_TOKEN, PREVIEW } = process.env;
-const repository = `https://api.github.com/repos/${GITHUB_REPOSITORY}`;
+const api = 'https://api.github.com';
+const repository = `/repos/${GITHUB_REPOSITORY}`;
 const owner = GITHUB_REPOSITORY.split('/')[0];
 const day = 24 * 60 * 60 * 1000;
 const now = Date.now();
 const draftMarker = '<!-- hubarr-release-promotion -->';
 const commentMarker = '<!-- hubarr-release-promotion-summary -->';
 
-async function request(path, { method = 'GET', token = GH_TOKEN, body } = {}) {
-  const response = await globalThis.fetch(repository + path, {
+async function request(path, { method = 'GET', token = GH_TOKEN, body, scope = repository } = {}) {
+  const response = await globalThis.fetch(api + scope + path, {
     method,
     headers: {
       Accept: 'application/vnd.github+json',
@@ -121,6 +122,11 @@ async function prepareRelease() {
     pull = await (await request(`/pulls/${existing.number}`)).json();
     if (pull.state !== 'open' || !isManagedDraft(pull) || pull.base.ref !== 'main' || pull.head.ref !== 'develop') {
       return report(`Release PR #${existing.number} changed during this run.\n\n${summary}`);
+    }
+
+    const actor = await (await request('/user', { token: PROMOTION_TOKEN, scope: '' })).json();
+    if (actor.id !== pull.user.id) {
+      throw new Error('Use a RELEASE_PROMOTION_TOKEN from the account that opened the active draft.');
     }
   } else {
     const response = await request('/pulls', {

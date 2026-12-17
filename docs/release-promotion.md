@@ -42,7 +42,9 @@ still met allows the next active run to open a fresh one.
 Merge the workflow into `develop`, Hubarr's default branch. Add the Actions
 repository secret `RELEASE_PROMOTION_TOKEN` using a fine-grained token scoped to
 Hubarr with **Pull requests: write** permission. This lets active runs create
-and update drafts. Manual preview works before the secret is configured.
+drafts and refresh their summary comments. Manual preview works before the
+secret is configured. If you rotate the token with a draft open, use a token
+from the account that opened the draft.
 
 For an early release, use the [manual release process](workflow.md#release-process)
 and reuse any open promotion draft.
