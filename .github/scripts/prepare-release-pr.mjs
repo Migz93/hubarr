@@ -106,11 +106,23 @@ async function prepareRelease() {
     throw new Error('The release branches moved during this run. Re-run to check the current branches.');
   }
 
-  const response = existing
-    ? await request(`/pulls/${existing.number}`, {
-      method: 'PATCH', token: PROMOTION_TOKEN, body: { body: refreshedBody },
-    })
-    : await request('/pulls', {
+  let response;
+  if (existing) {
+    // Refresh the draft before writing so edits outside the generated section are preserved.
+    const draft = await (await request(`/pulls/${existing.number}`)).json();
+    const body = draft.body ?? '';
+    if (draft.state !== 'open' || !draft.draft || draft.base.ref !== 'main' || draft.head.ref !== 'develop' || !managedRegion.test(body)) {
+      return report(`Release PR #${existing.number} changed during this run.\n\n${summary}`);
+    }
+
+    const updatedBody = body.replace(managedRegion, () => region);
+    if (updatedBody === body) return report(`The draft release PR #${existing.number} is current.\n\n${summary}`);
+
+    response = await request(`/pulls/${existing.number}`, {
+      method: 'PATCH', token: PROMOTION_TOKEN, body: { body: updatedBody },
+    });
+  } else {
+    response = await request('/pulls', {
       method: 'POST',
       token: PROMOTION_TOKEN,
       body: {
@@ -138,6 +150,7 @@ async function prepareRelease() {
         ].join('\n'),
       },
     });
+  }
   const pull = await response.json();
   await report(`${existing ? 'Updated' : 'Opened'} draft release PR #${pull.number}.\n\n${summary}`);
 }
