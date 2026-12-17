@@ -77,11 +77,13 @@ async function prepareRelease() {
   if (unpublished.size !== aheadBy) throw new Error('GitHub returned an incomplete commit comparison.');
   if (unpublished.size === 0) return report('No commits on develop are waiting for main.');
 
-  const merged = [];
+  const mergedByNumber = new Map();
   for await (const pulls of pages('/pulls?state=closed&base=develop')) {
-    merged.push(...pulls.filter((pull) => pull.merged_at));
+    for (const pull of pulls) {
+      if (pull.merged_at) mergedByNumber.set(pull.number, pull);
+    }
   }
-  merged.sort((a, b) => b.merged_at.localeCompare(a.merged_at));
+  const merged = [...mergedByNumber.values()].sort((a, b) => b.merged_at.localeCompare(a.merged_at));
   const waiting = merged.filter((pull) => unpublished.has(pull.merge_commit_sha));
   if (waiting.length === 0) return report('No merged pull requests on develop are waiting for main.');
 
