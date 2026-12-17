@@ -14,7 +14,8 @@ PR is waiting and any of these conditions is met:
 - At least 14 days have passed since the latest PR merge into `develop`.
 
 An existing open `develop` → `main` PR is the release PR for that batch. The
-workflow refreshes the generated list on drafts it created. Since the PR uses
+workflow keeps the generated list in a single comment on drafts it created.
+Use the PR description for your release checklist and notes. Since the PR uses
 `develop` as its source, later merges appear in the PR diff immediately. Use
 that diff when reviewing the release. Closing a draft while a threshold is
 still met allows the next active run to open a fresh one.

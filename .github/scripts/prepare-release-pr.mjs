@@ -7,8 +7,8 @@ const repository = `https://api.github.com/repos/${GITHUB_REPOSITORY}`;
 const owner = GITHUB_REPOSITORY.split('/')[0];
 const day = 24 * 60 * 60 * 1000;
 const now = Date.now();
-const start = '<!-- release-promotion:start -->';
-const end = '<!-- release-promotion:end -->';
+const draftMarker = '<!-- hubarr-release-promotion -->';
+const commentMarker = '<!-- hubarr-release-promotion-summary -->';
 
 async function request(path, { method = 'GET', token = GH_TOKEN, body } = {}) {
   const response = await globalThis.fetch(repository + path, {
@@ -50,6 +50,19 @@ async function report(text) {
   if (GITHUB_STEP_SUMMARY) await appendFile(GITHUB_STEP_SUMMARY, `${text}\n`);
 }
 
+function isManagedDraft(pull) {
+  return pull.draft && pull.body?.includes(draftMarker);
+}
+
+async function findSummaryComment(pull) {
+  for await (const comments of pages(`/issues/${pull.number}/comments`)) {
+    const summary = comments.find((comment) =>
+      comment.user?.id === pull.user.id && comment.body?.startsWith(commentMarker)
+    );
+    if (summary) return summary;
+  }
+}
+
 async function prepareRelease() {
   const [main, develop] = await branchHeads();
   const unpublished = new Set();
@@ -87,17 +100,14 @@ async function prepareRelease() {
   ].join('\n');
   const open = await (await request(`/pulls?state=open&base=main&head=${encodeURIComponent(`${owner}:develop`)}`)).json();
   const existing = open.find((pull) => pull.head.repo?.full_name.toLowerCase() === GITHUB_REPOSITORY.toLowerCase());
-  const region = [start, summary, end].join('\n');
-  const managedRegion = /<!-- release-promotion:start -->[\s\S]*?<!-- release-promotion:end -->/;
-  const existingBody = existing?.body ?? '';
-  const mayUpdate = existing?.draft && managedRegion.test(existingBody);
-  const refreshedBody = mayUpdate ? existingBody.replace(managedRegion, () => region) : existingBody;
-
-  if (existing && !mayUpdate) return report(`Release PR #${existing.number} is already open.\n\n${summary}`);
+  if (existing && !isManagedDraft(existing)) return report(`Release PR #${existing.number} is already open.\n\n${summary}`);
   if (!existing && reasons.length === 0) return report(`No release threshold met.\n\n${summary}`);
-  if (existing && refreshedBody === existingBody) return report(`The draft release PR #${existing.number} is current.\n\n${summary}`);
 
-  const decision = existing ? `Update draft release PR #${existing.number}` : `Open a draft because ${reasons.join(' or ')}`;
+  const body = [commentMarker, summary, '', 'Updated by the Hubarr release promotion workflow.'].join('\n');
+  const comment = existing && await findSummaryComment(existing);
+  if (comment?.body === body) return report(`The draft release PR #${existing.number} is current.\n\n${summary}`);
+
+  const decision = existing ? `Refresh the summary comment on draft #${existing.number}` : `Open a draft because ${reasons.join(' or ')}`;
   if (PREVIEW === 'true') return report(`Preview only. ${decision}.\n\n${summary}`);
 
   if (!PROMOTION_TOKEN) throw new Error('Set the Hubarr RELEASE_PROMOTION_TOKEN Actions secret with pull-request write access.');
@@ -106,23 +116,14 @@ async function prepareRelease() {
     throw new Error('The release branches moved during this run. Re-run to check the current branches.');
   }
 
-  let response;
+  let pull;
   if (existing) {
-    // Refresh the draft before writing so edits outside the generated section are preserved.
-    const draft = await (await request(`/pulls/${existing.number}`)).json();
-    const body = draft.body ?? '';
-    if (draft.state !== 'open' || !draft.draft || draft.base.ref !== 'main' || draft.head.ref !== 'develop' || !managedRegion.test(body)) {
+    pull = await (await request(`/pulls/${existing.number}`)).json();
+    if (pull.state !== 'open' || !isManagedDraft(pull) || pull.base.ref !== 'main' || pull.head.ref !== 'develop') {
       return report(`Release PR #${existing.number} changed during this run.\n\n${summary}`);
     }
-
-    const updatedBody = body.replace(managedRegion, () => region);
-    if (updatedBody === body) return report(`The draft release PR #${existing.number} is current.\n\n${summary}`);
-
-    response = await request(`/pulls/${existing.number}`, {
-      method: 'PATCH', token: PROMOTION_TOKEN, body: { body: updatedBody },
-    });
   } else {
-    response = await request('/pulls', {
+    const response = await request('/pulls', {
       method: 'POST',
       token: PROMOTION_TOKEN,
       body: {
@@ -139,7 +140,7 @@ async function prepareRelease() {
           '',
           '## Changes',
           '',
-          region,
+          'See the workflow summary comment for the merged PRs included in this batch.',
           '',
           '## Test plan',
           '',
@@ -147,12 +148,20 @@ async function prepareRelease() {
           '- Review the release diff and verify the required checks before approving the merge.',
           '',
           'Prepared by the Hubarr release promotion workflow.',
+          draftMarker,
         ].join('\n'),
       },
     });
+    pull = await response.json();
   }
-  const pull = await response.json();
-  await report(`${existing ? 'Updated' : 'Opened'} draft release PR #${pull.number}.\n\n${summary}`);
+
+  // Keep refreshes off the PR description so concurrent maintainer edits are safe.
+  await request(comment ? `/issues/comments/${comment.id}` : `/issues/${pull.number}/comments`, {
+    method: comment ? 'PATCH' : 'POST',
+    token: PROMOTION_TOKEN,
+    body: { body },
+  });
+  await report(`${existing ? 'Refreshed the summary on' : 'Opened'} draft release PR #${pull.number}.\n\n${summary}`);
 }
 
 await prepareRelease();
