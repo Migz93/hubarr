@@ -41,6 +41,7 @@ These are specific to this app and have no equivalent in the sibling projects.
 | [watchlist.md](watchlist.md) | Changing watchlist fetching, matching, `addedAt` handling, or collection publish triggers |
 | [image-caching.md](image-caching.md) | Changing poster/avatar fetch, storage, refresh, or serving behaviour |
 | [seerr.md](seerr.md) | Changing Seerr connectivity, user mapping, request logic, or the service account lifecycle |
+| [release-promotion.md](release-promotion.md) | Setting up the release PR workflow or working through a Hubarr release draft |
 
 ## Maintenance Rule
 
