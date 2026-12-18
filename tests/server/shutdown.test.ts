@@ -56,6 +56,20 @@ test("pending work drains tasks that spawn follow-up work and handle rejections"
   assert.equal(drained, true);
 });
 
+test("a rejected parallel operation remains fail-fast but shutdown drains surviving siblings", async () => {
+  const work = new PendingWork();
+  let release!: () => void;
+  const remaining = new Promise<void>(resolve => { release = resolve; });
+  await assert.rejects(work.all([Promise.reject(new Error("failed")), remaining]), /failed/);
+  let drained = false;
+  const drain = work.drain().then(() => { drained = true; });
+  await Promise.resolve();
+  assert.equal(drained, false);
+  release();
+  await drain;
+  assert.equal(drained, true);
+});
+
 test("signals drain active work, close resources once, and time out with a nonzero exit", async () => {
   for (const blocked of [false, true]) {
     const script = `

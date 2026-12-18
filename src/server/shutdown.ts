@@ -13,6 +13,13 @@ export class PendingWork {
     return promise;
   }
 
+  // Preserve Promise.all's normal fail-fast behavior while retaining each
+  // sibling for shutdown if an earlier rejection lets the caller return.
+  all<T extends readonly unknown[] | []>(promises: T): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }> {
+    for (const promise of promises) this.track(Promise.resolve(promise));
+    return Promise.all(promises);
+  }
+
   handler(handler: (req: Request, res: Response, next: NextFunction) => Promise<unknown>): RequestHandler {
     return (req, res, next) => this.track(handler(req, res, next));
   }
