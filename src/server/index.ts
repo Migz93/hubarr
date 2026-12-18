@@ -204,7 +204,11 @@ if (setupReady && appSettings.fullSyncOnStartup) {
     }
 
     logger.info("Startup sync sequence finished");
-  })());
+  })().catch((error) => {
+    logger.error("Startup sync sequence failed", {
+      error: error instanceof Error ? error.message : String(error)
+    });
+  }));
 } else if (!setupReady && appSettings.fullSyncOnStartup) {
   logger.info("Skipping startup sync sequence — setup is not complete");
 }

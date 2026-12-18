@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import test from "node:test";
+import type { Logger } from "../../src/server/logger.js";
 import { JobScheduler } from "../../src/server/job-scheduler.js";
 import { PendingWork } from "../../src/server/shutdown.js";
 
@@ -34,6 +35,33 @@ test("scheduler stops new scheduled and manual jobs and drains overlapping activ
   assert.equal(saves, 2);
   assert.equal(scheduler.isRunning("job"), false);
   await scheduler.stop();
+});
+
+test("unexpected background execution rejection is reported for manual and timer triggers", async () => {
+  for (const scheduled of [false, true]) {
+    const scheduler = new JobScheduler();
+    let report!: (message: string) => void;
+    const rejected = new Promise<string>(resolve => { report = resolve; });
+    scheduler.setLogger({
+      debug() {}, info() {}, warn() {},
+      error(message: string) { report(message); }
+    } as Logger);
+    scheduler.setPersistence({
+      load: () => null,
+      save: () => { throw new Error("storage unavailable"); }
+    });
+    scheduler.registerRecurringJob({
+      id: "job",
+      intervalMs: scheduled ? 5 : 60_000,
+      task: async () => {}
+    });
+    try {
+      if (!scheduled) scheduler.runNow("job");
+      assert.equal(await rejected, "Job execution rejected");
+    } finally {
+      await scheduler.stop();
+    }
+  }
 });
 
 test("pending work drains tasks that spawn follow-up work and handle rejections", async () => {

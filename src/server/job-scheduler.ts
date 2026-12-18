@@ -188,7 +188,7 @@ export class JobScheduler {
     }
 
     this.logger?.info("Job triggered manually", { id, taskOverride: taskOverride !== undefined });
-    void this.work.track(this.execute(job, false, taskOverride));
+    this.runInBackground(job, false, taskOverride);
     return true;
   }
 
@@ -226,8 +226,16 @@ export class JobScheduler {
         : { hour: job.schedule.hour, minute: job.schedule.minute })
     });
     job.timeout = setTimeout(() => {
-      if (!this.stopping) void this.work.track(this.execute(job, true));
+      if (!this.stopping) this.runInBackground(job, true);
     }, Math.max(0, nextRunAt.getTime() - Date.now()));
+  }
+
+  private runInBackground(job: ScheduledJob, scheduled: boolean, taskOverride?: () => Promise<void>) {
+    void this.work.track(this.execute(job, scheduled, taskOverride).catch((error) => {
+      const details = { id: job.id, error: error instanceof Error ? error.message : String(error) };
+      if (this.logger) this.logger.error("Job execution rejected", details);
+      else console.error("Job execution rejected", details);
+    }));
   }
 
   private async execute(job: ScheduledJob, scheduled: boolean, taskOverride?: () => Promise<void>) {
