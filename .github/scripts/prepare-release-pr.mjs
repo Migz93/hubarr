@@ -113,7 +113,7 @@ async function prepareRelease() {
   const decision = existing ? `Refresh the summary comment on draft #${existing.number}` : `Open a draft because ${reasons.join(' or ')}`;
   if (PREVIEW === 'true') return report(`Preview only. ${decision}.\n\n${summary}`);
 
-  if (!PROMOTION_TOKEN) throw new Error('Set the Hubarr RELEASE_PROMOTION_TOKEN Actions secret with pull-request write access.');
+  if (!PROMOTION_TOKEN) throw new Error('Set RELEASE_PROMOTION_TOKEN in the Hubarr release-promotion environment with pull-request write access.');
   const [currentMain, currentDevelop] = await branchHeads();
   if (currentMain !== main || currentDevelop !== develop) {
     throw new Error('The release branches moved during this run. Re-run to check the current branches.');
