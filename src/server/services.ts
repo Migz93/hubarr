@@ -14,6 +14,7 @@ import type {
 import pLimit from "p-limit";
 import { generateCollectionPoster } from "./collection-artwork.js";
 import { HubarrDatabase } from "./db/index.js";
+import type { SeerrStoredSettings } from "./db/settings.js";
 import { ImageCacheService } from "./image-cache.js";
 import { Logger } from "./logger.js";
 import { PlexIntegration, WATCHLIST_DATE_UNKNOWN_SENTINEL, type PlexDiscoverEpisodeRef, type PlexEpisodeRef, type PlexLibraryItemMatch, type ResolvedWatchlistItem } from "./integrations/plex.js";
@@ -2101,43 +2102,43 @@ export class HubarrServices {
       return { removed: 0, skipped: 1 };
     }
 
-    const selfUser = this.db.listUsers().find((user) => user.isSelf);
-    const owner = this.db.getPlexOwner();
-    if (!selfUser || !owner) {
-      this.db.addSyncRunItem(runId, "watchlist.cleanup.skipped", "success", {
-        reason: "missing-admin-user",
-        message: "Admin/self user is not configured."
-      });
-      this.db.completeSyncRun(runId, "success", "Watchlist Cleanup skipped: admin user is not configured.", null, "no_changes");
-      return { removed: 0, skipped: 1 };
-    }
-
-    const plex = this.getPlexIntegration();
-    const selfServerAccountId = await this.resolveSelfServerAccountId(plex, selfUser.username);
-    const items = this.db.getWatchlistItems(selfUser.id)
-      .filter((item) => item.type === "movie" ? cleanupMovies : cleanupShows);
-    let removed = 0;
-    let skipped = 0;
-    let failed = 0;
-
-    const logDecision = (
-      level: "info" | "warn" | "error",
-      message: string,
-      item: WatchlistItem,
-      meta: Record<string, unknown>
-    ) => {
-      this.logger[level](message, {
-        userId: selfUser.id,
-        title: item.title,
-        type: item.type,
-        plexItemId: item.plexItemId,
-        matchedRatingKey: item.matchedRatingKey,
-        addedAt: item.addedAt,
-        ...meta
-      });
-    };
-
     try {
+      const selfUser = this.db.listUsers().find((user) => user.isSelf);
+      const owner = this.db.getPlexOwner();
+      if (!selfUser || !owner) {
+        this.db.addSyncRunItem(runId, "watchlist.cleanup.skipped", "success", {
+          reason: "missing-admin-user",
+          message: "Admin/self user is not configured."
+        });
+        this.db.completeSyncRun(runId, "success", "Watchlist Cleanup skipped: admin user is not configured.", null, "no_changes");
+        return { removed: 0, skipped: 1 };
+      }
+
+      const plex = this.getPlexIntegration();
+      const selfServerAccountId = await this.resolveSelfServerAccountId(plex, selfUser.username);
+      const items = this.db.getWatchlistItems(selfUser.id)
+        .filter((item) => item.type === "movie" ? cleanupMovies : cleanupShows);
+      let removed = 0;
+      let skipped = 0;
+      let failed = 0;
+
+      const logDecision = (
+        level: "info" | "warn" | "error",
+        message: string,
+        item: WatchlistItem,
+        meta: Record<string, unknown>
+      ) => {
+        this.logger[level](message, {
+          userId: selfUser.id,
+          title: item.title,
+          type: item.type,
+          plexItemId: item.plexItemId,
+          matchedRatingKey: item.matchedRatingKey,
+          addedAt: item.addedAt,
+          ...meta
+        });
+      };
+
       for (const item of items) {
         const details = { plexItemId: item.plexItemId, title: item.title, type: item.type, addedAt: item.addedAt };
 
@@ -3278,13 +3279,11 @@ export class HubarrServices {
   // Seerr
   // ---------------------------------------------------------------------------
 
-  getSeerrIntegration(): SeerrIntegration | null {
+  private getConfiguredSeerrSettings(): SeerrStoredSettings | null {
     const settings = this.db.getSeerrSettings();
-    if (!settings.enabled || !settings.baseUrl || !settings.apiKey) return null;
-    return new SeerrIntegration(
-      { baseUrl: settings.baseUrl, apiKey: settings.apiKey },
-      this.logger
-    );
+    if (!settings.enabled || !settings.baseUrl) return null;
+    const apiKey = this.db.getSeerrApiKey();
+    return apiKey ? { ...settings, apiKey } : null;
   }
 
   isSeerrRequestSyncRunning(): boolean {
@@ -3364,8 +3363,8 @@ export class HubarrServices {
     });
 
     try {
-      const seerrSettings = this.db.getSeerrSettings();
-      if (!seerrSettings.enabled || !seerrSettings.baseUrl || !seerrSettings.apiKey) {
+      let connection = this.getConfiguredSeerrSettings();
+      if (!connection) {
         this.db.completeSyncRun(runId, "success", "Seerr request sync skipped: Seerr is not configured.", null, "no_changes");
         this.db.saveJobRunState("seerr-request-sync", {
           lastRunAt: new Date().toISOString(),
@@ -3396,14 +3395,19 @@ export class HubarrServices {
       });
 
       for (const entry of work) {
-        await this.processSeerrRequestsForUser(entry.user, entry.items, runId, { requireAutoRequest });
+        // A settings edit can take effect while the previous user's requests are in flight.
+        if (processedUsers > 0) connection = this.getConfiguredSeerrSettings();
+        if (!connection) break;
+        await this.processSeerrRequestsForUser(entry.user, entry.items, runId, { requireAutoRequest }, connection);
         processedUsers++;
         this.updateRunProgressSummary(runId, "seerr", processedUsers, work.length);
       }
 
-      const summary = itemCount > 0
-        ? `Seerr request sync finished for ${work.length} user(s) and ${itemCount} missing item(s).`
-        : "Seerr request sync: 0 missing items.";
+      const summary = processedUsers < work.length
+        ? `Seerr request sync stopped after ${processedUsers} of ${work.length} user(s) because Seerr is no longer configured.`
+        : itemCount > 0
+          ? `Seerr request sync finished for ${work.length} user(s) and ${itemCount} missing item(s).`
+          : "Seerr request sync: 0 missing items.";
       this.db.completeSyncRun(runId, "success", summary, null, this.classifySyncRunActivity(runId));
       this.db.saveJobRunState("seerr-request-sync", {
         lastRunAt: new Date().toISOString(),
@@ -3412,7 +3416,7 @@ export class HubarrServices {
       this.logger.info("Seerr request sync complete", {
         mode: scope.mode,
         triggeredBy: scope.triggeredBy,
-        userCount: work.length,
+        userCount: processedUsers,
         itemCount,
         durationMs: Date.now() - startedAt
       });
@@ -3475,16 +3479,13 @@ export class HubarrServices {
   /**
    * Process Seerr requests for a single user's missing watchlist items.
    */
-  async processSeerrRequestsForUser(
+  private async processSeerrRequestsForUser(
     friend: UserRecord,
     missingItems: WatchlistItem[],
     runId: number,
-    options: SeerrRequestProcessingOptions = { requireAutoRequest: false }
+    options: SeerrRequestProcessingOptions,
+    seerrSettings: SeerrStoredSettings
   ): Promise<void> {
-    const seerrSettings = this.db.getSeerrSettings();
-
-    if (!seerrSettings.enabled || !seerrSettings.baseUrl || !seerrSettings.apiKey) return;
-
     const link = this.db.getSeerrUserLink(friend.id);
 
     // No Seerr configuration for this user at all — nothing to do
@@ -3714,8 +3715,8 @@ export class HubarrServices {
     seerrRequestId: number | null;
     error?: string;
   }> {
-    const seerrSettings = this.db.getSeerrSettings();
-    if (!seerrSettings.enabled || !seerrSettings.baseUrl || !seerrSettings.apiKey) {
+    const seerrSettings = this.getConfiguredSeerrSettings();
+    if (!seerrSettings) {
       throw new Error("Seerr integration is not configured.");
     }
 
@@ -3744,11 +3745,7 @@ export class HubarrServices {
       ? seerrSettings.serviceAccountSeerrUserId
       : requesterSeerrUserId;
 
-    const seerr = new SeerrIntegration(
-      { baseUrl: seerrSettings.baseUrl, apiKey: seerrSettings.apiKey },
-      this.logger
-    );
-
+    const seerr = this.buildSeerrIntegration(seerrSettings.baseUrl, seerrSettings.apiKey);
     const result = await seerr.checkAndRequest(
       tmdbId,
       item.type,

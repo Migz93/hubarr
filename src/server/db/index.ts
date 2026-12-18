@@ -25,6 +25,8 @@ import * as collectionsRepo from "./collections.js";
 import * as identifiersRepo from "./identifiers.js";
 import * as imageCacheRepo from "./image-cache.js";
 import type { ImageCacheRow } from "./image-cache.js";
+import { parseConnectionUrl } from "../security/connection-url.js";
+import { readCredentialKey } from "../security/credentials.js";
 import { runMigrations } from "./migrations.js";
 import * as settingsRepo from "./settings.js";
 import type { SeerrStoredSettings } from "./settings.js";
@@ -45,12 +47,17 @@ export class HubarrDatabase {
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("foreign_keys = ON");
     this.logger = logger;
-    runMigrations(this.db, logger);
-    // reconcileStaleRuns must run after migrations and before any job scheduling/registration
-    // to prevent stale rows left in a `running` state during startup.
-    syncRepo.reconcileStaleRuns(this.db, logger);
-    settingsRepo.seedDefaultSettings(this.db);
-    this.sessionSecret = settingsRepo.resolveSessionSecret(this.db);
+    try {
+      runMigrations(this.db, logger);
+      readCredentialKey(this.db);
+      // Reconcile interrupted runs before any job scheduling or registration.
+      syncRepo.reconcileStaleRuns(this.db, logger);
+      settingsRepo.seedDefaultSettings(this.db);
+      this.sessionSecret = settingsRepo.resolveSessionSecret(this.db);
+    } catch (err) {
+      this.db.close();
+      throw err;
+    }
   }
 
   getSessionSecret(): string {
@@ -71,6 +78,10 @@ export class HubarrDatabase {
 
   getPlexOwner(): PlexOwnerRecord | null {
     return settingsRepo.getPlexOwner(this.db);
+  }
+
+  getPlexOwnerProfile(): Omit<PlexOwnerRecord, "plexToken"> | null {
+    return settingsRepo.getPlexOwnerProfile(this.db);
   }
 
   savePlexOwner(owner: PlexOwnerRecord): void {
@@ -126,8 +137,12 @@ export class HubarrDatabase {
     settingsRepo.savePlexSettings(this.db, input);
   }
 
-  updatePlexSettingsToken(token: string): void {
-    settingsRepo.updatePlexSettingsToken(this.db, token);
+  repairPlexConnectionToken(
+    expected: Pick<PlexSettingsInput, "serverUrl" | "machineIdentifier">,
+    machineIdentifier: string,
+    token: string
+  ): boolean {
+    return settingsRepo.repairPlexConnectionToken(this.db, expected, machineIdentifier, token);
   }
 
   getPlexSettingsView(): PlexSettingsView | null {
@@ -436,16 +451,34 @@ export class HubarrDatabase {
   // Seerr settings
   // -------------------------------------------------------------------------
 
-  getSeerrSettings(): SeerrStoredSettings {
+  getSeerrSettings(): settingsRepo.SeerrConfiguration {
     return settingsRepo.getSeerrSettings(this.db);
+  }
+
+  getSeerrSettingsRevision(): string | null {
+    const stored = this.db.prepare("SELECT value FROM settings WHERE key = 'seerr'").pluck().get() as string | undefined;
+    return stored ?? null;
+  }
+
+  getSeerrApiKey(): string {
+    return settingsRepo.getSeerrApiKey(this.db);
+  }
+
+  getSeerrSettingsView() {
+    const settings = this.getSeerrSettings();
+    return {
+      ...settings,
+      baseUrl: parseConnectionUrl(settings.baseUrl) ? settings.baseUrl : "",
+      apiKeyConfigured: settingsRepo.credentialConfigured(() => this.getSeerrApiKey())
+    };
   }
 
   saveSeerrSettings(settings: SeerrStoredSettings): void {
     settingsRepo.saveSeerrSettings(this.db, settings);
   }
 
-  updateSeerrSettings(patch: Partial<SeerrStoredSettings>): SeerrStoredSettings {
-    return settingsRepo.updateSeerrSettings(this.db, patch);
+  updateSeerrSettings(patch: Partial<SeerrStoredSettings>): void {
+    settingsRepo.updateSeerrSettings(this.db, patch);
   }
 
   // -------------------------------------------------------------------------

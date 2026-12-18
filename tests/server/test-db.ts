@@ -4,7 +4,7 @@ import path from "node:path";
 import { HubarrDatabase } from "../../src/server/db/index.js";
 import type { RuntimeConfig } from "../../src/server/config.js";
 
-export function createTestDatabase(): { db: HubarrDatabase; cleanup: () => void } {
+export function createTestDatabase(): { db: HubarrDatabase; dataDir: string; cleanup: () => void } {
   const dataDir = mkdtempSync(path.join(os.tmpdir(), "hubarr-db-test-"));
   const config: RuntimeConfig = {
     port: 9301,
@@ -16,6 +16,7 @@ export function createTestDatabase(): { db: HubarrDatabase; cleanup: () => void 
 
   return {
     db: new HubarrDatabase(config),
+    dataDir,
     cleanup: () => rmSync(dataDir, { recursive: true, force: true })
   };
 }

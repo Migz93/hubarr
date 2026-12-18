@@ -10,6 +10,15 @@ instance can't produce on demand, such as a failed session check or a running
 sync in History. Server tests that need persistence use a throwaway SQLite database,
 with external services replaced by fakes where needed.
 
+## Validation Scope
+
+Run the required checks and choose additional coverage for behavior affected
+by the change, including its impact on existing callers and data. See the
+[independent review loop](AGENTS.md#the-independent-review) for review scope
+and clearance. A quick, directly related cleanup can be included when its
+effect is easy to verify. Briefly report unrelated issues for follow-up so
+validation stays focused on the task.
+
 ## Docker Pull Request Checks
 
 | Workflow check | What it checks |
@@ -167,6 +176,8 @@ instance.
 | `tests/server/collection-artwork.test.ts` | Generated collection posters are Plex poster-sized JPEGs and vary by media type |
 | `tests/server/collection-order-validation.test.ts` | Collection ordering is republished when live order drifts, and validation failures retain retry state and history |
 | `tests/server/config.test.ts` | Runtime log-level configuration accepts supported levels and safely falls back for invalid values |
+| `tests/server/credential-migration.test.ts` | Credential migration rolls back atomically and a SQLite backup restores the key, credentials and sessions together |
+| `tests/server/integration-connections.test.ts` | Plex and Seerr return safe connection metadata, and Plex server repair verifies the saved server before replacing its credential |
 | `tests/server/dashboard.test.ts` | Dashboard GUID merge chains collapse duplicates without merging movies and shows |
 | `tests/server/disabled-user-cleanup.test.ts` | Disabled-user collection cleanup handles Plex, database-only fallback, bulk scans, and deletion failures safely |
 | `tests/server/history-progress.test.ts` | Running history summaries refresh and activity filtering separates changes from no-change runs |
@@ -178,7 +189,7 @@ instance.
 | `tests/server/plex-user-discovery.test.ts` | Plex user discovery includes shared users resolved through the Community API and falls back to friends when the broader account list is unavailable |
 | `tests/server/rate-limit-logging.test.ts` | Pipelined warning races, one warning per client/window, independent clients and window reset |
 | `tests/server/rate-limit.test.ts` | Global and sign-in rate limiters: exempt paths aren't counted, the request past each limit gets a JSON 429, only failed sign-ins count, and one warning is logged per client per window |
-| `tests/server/seerr-work.test.ts` | Seerr work only counts linked users with automatic requests enabled |
+| `tests/server/seerr-work.test.ts` | Seerr work respects user settings, skips unused credentials and preserves request state when a configured credential is unreadable, and stops after Seerr is disabled during a run |
 | `tests/server/watchlist-grouping.test.ts` | Watchlist grouping merges compatible GUID chains once and orders paginated results deterministically |
 
 ### `tests/playwright/pages.spec.ts` — Page smoke tests
@@ -343,7 +354,7 @@ When a test is agreed and written, add a row for it in the relevant table above.
 ## Manual Smoke Test
 
 1. Before running checks, record the source revision and planned candidate
-   tag in a task section in the Docker host checkout's ignored `LOCAL.md`.
+   tag in the private task record.
    Identify the task by branch or PR and a unique test ID. Create the file if
    absent and preserve other entries. Verify that the build context matches
    the recorded revision after applying the Docker ignore rules. If it differs,
@@ -426,8 +437,10 @@ When a test is agreed and written, add a row for it in the relevant table above.
 ### Disposable test cleanup
 
 Clean up after validation and check for leftovers at PR close or cancellation.
-Read the task section in the Docker host checkout's `LOCAL.md` even if a
-different chat created the resources. Check exact names or IDs and concurrent
+Follow [Docker cleanup at task closeout](AGENTS.md#docker-cleanup-at-task-closeout)
+for generated devcontainer images, the dependency volume, candidate images
+and builder cache. Read the private task record even if a different chat
+created the resources. Check exact names or IDs and concurrent
 use before removing anything. Before removing a configured E2E instance,
 confirm new scheduled and manual integration runs are prevented throughout
 the active-job check and container removal. Then check its active integration
@@ -437,21 +450,22 @@ its storage, and the task record, and report the deferred cleanup.
 Otherwise, remove only the task's smoke and E2E containers with
 `docker rm -fv`, then remove its recorded disposable volumes if unused.
 Close only the task's recorded SSH forwards. At closeout, check
-task candidate tags against the live and rollback image IDs. Remove only
+task candidate tags against the live image ID and any retained recovery images. Remove only
 unused task tags that are no longer needed for a pending deployment or review.
 Preserve resources whose ownership or use is unclear. A shared name prefix
 alone does not establish ownership. Keep the task record until cleanup is
 verified, including entries for any resources whose cleanup was deferred.
-Keep the separate `Live recovery` entry and its rollback tag according to
+Keep the separate `Live recovery` entry according to
 [live replacement and verification](#live-replacement-and-verification).
 
 ### Live replacement and verification
 
 Before stopping or removing the live container, write a separate
-`Live recovery` entry in the Docker host checkout's ignored `LOCAL.md`.
-Link it to the task and record the live name, prior and candidate image IDs,
-the `<app>:rollback-<id>` tag, and the deployment method. Record non-secret
-settings and reference existing secure sources for credentials.
+`Live recovery` entry in private task storage.
+Record the live name, prior and candidate image IDs, deployment method, and
+any available source revision and digest-pinned GHCR reference for the prior
+image. Record non-secret settings and reference existing secure sources for
+credentials.
 
 Before replacement, assess pending database migrations and whether the prior
 image can use the resulting schema. Record that assessment and the owner's
@@ -477,9 +491,23 @@ usable recovery path is established. Restoring data requires owner approval.
   working directory, active profiles, any environment file paths, and
   runtime overrides.
 
-Before stopping live, verify the record and its secure sources can recreate
-the service. Apply the rollback tag to the recorded prior image and verify it
-resolves to that ID. Follow [disposable test cleanup](#disposable-test-cleanup)
+Before stopping live, verify that the recorded settings and secure sources can
+recreate the service. Verify and record a compatible rollback source. For a
+published GHCR image, record its full digest-pinned reference
+(`ghcr.io/owner/image@sha256:...`). Record the source revision when available.
+For a local rebuild, record the exact known-good commit, ensure it remains
+reachable from a durable Git ref, and verify that the required build inputs
+are available for the deployment platform. If neither path is usable, stop
+and resolve the gap before replacement. Roll back by pulling the recorded GHCR
+image reference or rebuilding from the recorded commit. Build inputs can change
+independently of Git, so a rebuild can produce a different image. Verify compatibility with the
+intended data state and smoke-test the exact rebuilt image with disposable
+storage before using it for live recovery. Do not create rollback tags or
+retain local images or stopped containers solely for rollback.
+
+Record the expected deployment labels from the live container and any owner-approved changes. Follow the local runbook for host backup integration.
+
+Follow [disposable test cleanup](#disposable-test-cleanup)
 before replacing the live app. If configured E2E cleanup is deferred, preserve
 the instance and storage, report the reason, and wait for the owner's decision
 before live replacement.
@@ -502,18 +530,17 @@ Apply this policy to standalone and Compose deployments.
   Recreate only that service with pulls and builds disabled. Use the same
   file list and project settings for subsequent operations.
 
-Verify the image ID, Docker health, HTTP health, and relevant app behaviour.
-If verification fails, report the failure and keep the prior image available.
-For an approved rollback with compatible live data, apply the same deployment
-authorization policy above. Stop and remove the failed replacement if it
-exists, preserving its data. Recreate the live container from the recorded
-rollback tag and settings through the same deployment method. For Compose,
-set the recorded persistent image override to the rollback tag and use the
-recorded file list and project settings to recreate the service. Repeat the
-health checks. Preserve the recovery entry,
-the settings it references, and the rollback tag during task closeout.
-Remove the entry and tag only after the owner confirms fallback is no longer
-needed and the tag is verified unused.
+Verify the image ID, Docker health, HTTP health, relevant app behaviour, and
+the expected deployment labels. If verification fails, report the failure and
+preserve the recovery record. Use the recorded runtime settings and a verified
+compatible image or backup for any approved recovery. For Compose, update the
+deployment-local image override and use the recorded files and project settings.
+Repeat the health and label checks after recovery.
+
+After replacement passes verification, keep the private recovery record and
+confirm the recorded rollback source and any required compatible data backup
+are still available before removing unused superseded task-owned image
+references. Follow [Docker cleanup at task closeout](AGENTS.md#docker-cleanup-at-task-closeout).
 
 Check configured behaviour separately from disposable startup. When relevant,
 verify that the dashboard and Settings load, that unauthenticated routes return

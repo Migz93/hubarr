@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { createCredentialKey, encryptCredential } from "../security/credentials.js";
 import type { Logger } from "../logger.js";
 
 interface Migration {
@@ -222,6 +223,42 @@ const migrations: Migration[] = [
             CHECK(activity IN ('changes', 'no_changes', 'unknown'));
       `);
     }
+  },
+  {
+    version: 3,
+    up(db) {
+      createCredentialKey(db);
+      const previousSecureDelete = db.pragma("secure_delete", { simple: true }) as number;
+      db.pragma("secure_delete = ON");
+      try {
+        const fields = [
+          ["admin", "plexToken", "admin.plexToken", "plexId"],
+          ["plex", "token", "plex.token", "machineIdentifier"],
+          ["seerr", "apiKey", "seerr.apiKey", null]
+        ] as const;
+        const select = db.prepare("SELECT value FROM settings WHERE key = ?").pluck();
+        const update = db.prepare("UPDATE settings SET value = ? WHERE key = ?");
+        for (const [setting, property, field, ownerProperty] of fields) {
+          const row = select.get(setting) as string | undefined;
+          if (row === undefined) continue;
+          let data: Record<string, unknown> | null;
+          try {
+            data = JSON.parse(row) as Record<string, unknown> | null;
+          } catch {
+            throw new Error(`Invalid ${setting} settings JSON. The credential migration was canceled.`);
+          }
+          const secret = data?.[property];
+          if (secret === undefined || secret === null || secret === "") continue;
+          if (typeof secret !== "string") {
+            throw new Error(`Invalid credential in ${field}. The credential migration was canceled.`);
+          }
+          const owner = ownerProperty ? String(data?.[ownerProperty] ?? "") : "global";
+          update.run(JSON.stringify({ ...data, [property]: encryptCredential(db, field, owner, secret) }), setting);
+        }
+      } finally {
+        db.pragma(`secure_delete = ${previousSecureDelete}`);
+      }
+    }
   }
 ];
 
@@ -229,7 +266,10 @@ export function runMigrations(db: Database.Database, logger?: Logger): void {
   let currentVersion = db.pragma("user_version", { simple: true }) as number;
 
   const latestVersion = migrations[migrations.length - 1]?.version ?? 0;
-  if (currentVersion >= latestVersion) {
+  if (currentVersion > latestVersion) {
+    throw new Error("This database was created by a newer version of Hubarr.");
+  }
+  if (currentVersion === latestVersion) {
     logger?.debug("Database schema is up to date", { version: currentVersion });
     return;
   }
