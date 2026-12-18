@@ -1,3 +1,4 @@
+import { PendingWork } from "./shutdown.js";
 import crypto from "node:crypto";
 import type {
   AppSettings,
@@ -205,7 +206,8 @@ export class HubarrServices {
   constructor(
     private readonly db: HubarrDatabase,
     private readonly logger: Logger,
-    private readonly imageCache: ImageCacheService
+    private readonly imageCache: ImageCacheService,
+    private readonly work = new PendingWork()
   ) {}
 
   getPlexIntegration() {
@@ -213,11 +215,11 @@ export class HubarrServices {
     if (!settings) {
       throw new Error("Plex is not configured yet.");
     }
-    return new PlexIntegration(settings, this.logger);
+    return new PlexIntegration(settings, this.logger, this.work);
   }
 
   validatePlexSettings(input: PlexSettingsInput) {
-    return new PlexIntegration(input, this.logger).validate();
+    return new PlexIntegration(input, this.logger, this.work).validate();
   }
 
   private updateRunProgressSummary(
@@ -380,7 +382,7 @@ export class HubarrServices {
       const timer = new Promise<T>((_, reject) => {
         timerId = setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms);
       });
-      return Promise.race([promise, timer]).finally(() => clearTimeout(timerId));
+      return Promise.race([this.work.track(promise), timer]).finally(() => clearTimeout(timerId));
     };
 
     session.promise = (async () => {
@@ -417,7 +419,7 @@ export class HubarrServices {
         const failures: string[] = [];
 
         const onboardingLimit = pLimit(PLEX_SYNC_CONCURRENCY);
-        await Promise.all(trackedUsers.map((user) =>
+        await this.work.all(trackedUsers.map((user) =>
           onboardingLimit(async () => {
             const syncPromise = this.syncUser(user, runId);
             let timedOut = false;
@@ -976,7 +978,7 @@ export class HubarrServices {
     // lookups can resolve activity rows without hand-written fallback chains.
     const [rawItems, selfPlexUuid] = await (async () => {
       if (friend.isSelf) {
-        const [items, uuid] = await Promise.all([
+        const [items, uuid] = await this.work.all([
           plex.fetchSelfWatchlist(),
           plex.fetchSelfPlexUuid()
         ]);
@@ -985,7 +987,7 @@ export class HubarrServices {
       return [await plex.fetchUserWatchlist(friend.plexUserId), null] as const;
     })();
 
-    const [movieItems, showItems] = await Promise.all([
+    const [movieItems, showItems] = await this.work.all([
       plex.resolveWatchlistItems(rawItems, "movie", movieLibraryId),
       plex.resolveWatchlistItems(rawItems, "show", showLibraryId)
     ]);
@@ -1067,7 +1069,7 @@ export class HubarrServices {
     const plexSettings = this.db.getPlexSettings();
     if (plexSettings) {
       const imageLimit = pLimit(5);
-      await Promise.all(mergedWithDates.map((item) =>
+      await this.work.all(mergedWithDates.map((item) =>
         imageLimit(async () => {
           try {
             if (!item.thumb) return;
@@ -1692,7 +1694,7 @@ export class HubarrServices {
     const limit = pLimit(PLEX_SYNC_CONCURRENCY);
     let completed = 0;
 
-    await Promise.all(friends.map((friend) =>
+    await this.work.all(friends.map((friend) =>
       limit(async () => {
         const rssDateMap = rssMaps
           ? (friend.isSelf ? rssMaps.self : (rssMaps.byAuthor.get(friend.plexUserId) ?? new Map()))
@@ -1866,7 +1868,7 @@ export class HubarrServices {
     const publishLimit = pLimit(PLEX_SYNC_CONCURRENCY);
     let publishCompleted = 0;
 
-    await Promise.all(friends.map((friend) =>
+    await this.work.all(friends.map((friend) =>
       publishLimit(async () => {
         try {
           const publishFailures = await this.publishUserCollections(friend, this.db.getWatchlistItems(friend.id), runId, force, plex);
@@ -2286,7 +2288,7 @@ export class HubarrServices {
   }
 
   private async shouldRemoveWatchedShow(item: WatchlistItem, plex: PlexIntegration, addedAtMs: number, selfServerAccountId: string) {
-    const [localEpisodes, discoverEpisodes] = await Promise.all([
+    const [localEpisodes, discoverEpisodes] = await this.work.all([
       plex.fetchLocalShowEpisodes(item.matchedRatingKey!),
       plex.fetchDiscoverShowEpisodes(item)
     ]);
@@ -2332,7 +2334,7 @@ export class HubarrServices {
     // the play history API — only used in logging meta, not in the removal decision.
     const watchedByMetadataKeys = new Set<string>();
     const historyLimit = pLimit(PLEX_SYNC_CONCURRENCY);
-    await Promise.all(discoverEpisodes.map((episode) =>
+    await this.work.all(discoverEpisodes.map((episode) =>
       historyLimit(async () => {
         const localEpisode = localBySeasonEpisode.get(buildEpisodeKey(episode));
         if (!localEpisode) return;
@@ -2396,7 +2398,7 @@ export class HubarrServices {
   }> {
     const plex = this.getPlexIntegration();
 
-    const [selfResult, friendsResult] = await Promise.all([
+    const [selfResult, friendsResult] = await this.work.all([
       plex.fetchRssUrl("watchlist", ownerToken).then((url) =>
         url ? plex.fetchRssFeedItems(url) : null
       ),
@@ -2457,7 +2459,7 @@ export class HubarrServices {
       return;
     }
 
-    const plex = new PlexIntegration(plexSettings, this.logger);
+    const plex = new PlexIntegration(plexSettings, this.logger, this.work);
     const lastState = this.db.getJobRunState("activity-cache-fetch");
     const since = lastState?.lastRunAt ?? null;
     const isInitial = since === null;
@@ -2515,7 +2517,7 @@ export class HubarrServices {
 
     const label = friend.isSelf ? "self" : friend.displayName;
     const runId = this.db.createSyncRun("user", `Activity-date backfill for ${label}.`);
-    const plex = new PlexIntegration(plexSettings, this.logger);
+    const plex = new PlexIntegration(plexSettings, this.logger, this.work);
     const stateId = `activity-date-backfill:${friend.id}`;
     const savedState = this.db.getJobRunState(stateId);
     let after = savedState?.lastRunAt ?? null;
@@ -2673,7 +2675,7 @@ export class HubarrServices {
       }
       this.logger.info("RSS initialization started");
       const plex = this.getPlexIntegration();
-      await Promise.all([this.initSelfRss(plex, owner.plexToken), this.initUsersRss(plex, owner.plexToken)]);
+      await this.work.all([this.initSelfRss(plex, owner.plexToken), this.initUsersRss(plex, owner.plexToken)]);
       this.logger.info("RSS initialization complete", {
         selfPrimed: this.selfRssPrimed,
         friendsPrimed: this.usersRssPrimed
@@ -2743,7 +2745,7 @@ export class HubarrServices {
       if (!this.selfRssPrimed || !this.usersRssPrimed) {
         const owner = this.db.getPlexOwner();
         if (owner) {
-          await Promise.all([
+          await this.work.all([
             !this.selfRssPrimed ? this.initSelfRss(plex, owner.plexToken) : Promise.resolve(),
             !this.usersRssPrimed ? this.initUsersRss(plex, owner.plexToken) : Promise.resolve()
           ]);

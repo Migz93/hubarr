@@ -1,4 +1,5 @@
 ﻿import crypto from "node:crypto";
+import { PendingWork } from "../shutdown.js";
 import { parseStringPromise } from "xml2js";
 import type { RssFeedItem } from "../rss-cache.js";
 import type { Logger } from "../logger.js";
@@ -290,7 +291,8 @@ export class PlexIntegration {
 
   constructor(
     private readonly settings: PlexSettingsInput,
-    private readonly logger: Logger
+    private readonly logger: Logger,
+    private readonly work = new PendingWork()
   ) {}
 
   private async getMachineIdentifier() {
@@ -1075,7 +1077,7 @@ export class PlexIntegration {
     }
 
     try {
-      const [sharedUsernames, self] = await Promise.all([
+      const [sharedUsernames, self] = await this.work.all([
         this.fetchSharedServerUsernames(),
         this.fetchSelfAccountData()
       ]);
@@ -1270,7 +1272,7 @@ export class PlexIntegration {
   async resolveWatchlistItems(items: WatchlistItem[], mediaType: MediaType, libraryId: string): Promise<ResolvedWatchlistItem[]> {
     const filteredItems = items.filter((entry) => entry.type === mediaType);
 
-    const results = await Promise.all(filteredItems.map((item) =>
+    const results = await this.work.all(filteredItems.map((item) =>
       adaptiveItemLimiter.run(async (): Promise<ResolvedWatchlistItem> => {
         this.logger.debug("Watchlist item raw data", { item });
 

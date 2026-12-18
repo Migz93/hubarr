@@ -23,7 +23,7 @@ validation stays focused on the task.
 
 | Workflow check | What it checks |
 |---|---|
-| Docker AMD64 build and startup | Production Docker build, fresh unconfigured startup, container health and HTTP endpoint, SQLite native module, writable `/config`, and non-root app process |
+| Docker AMD64 build and startup | Production Docker build, fresh unconfigured startup, container health and HTTP endpoint, SQLite native module, writable `/config`, non-root app process, graceful stop and restart using the same storage |
 | Docker ARM64 build | Production Docker build under QEMU for `linux/arm64`; startup is not tested |
 
 These run automatically on pull requests without publishing images. Builds need
@@ -190,6 +190,7 @@ instance.
 | `tests/server/rate-limit-logging.test.ts` | Pipelined warning races, one warning per client/window, independent clients and window reset |
 | `tests/server/rate-limit.test.ts` | Global and sign-in rate limiters: exempt paths aren't counted, the request past each limit gets a JSON 429, only failed sign-ins count, and one warning is logged per client per window |
 | `tests/server/seerr-work.test.ts` | Seerr work respects user settings, skips unused credentials and preserves request state when a configured credential is unreadable, and stops after Seerr is disabled during a run |
+| `tests/server/shutdown.test.ts` | Scheduler stop and drain, rejected background work, parallel work tracking, repeated signals, active keep-alive connections, and bounded drain failure |
 | `tests/server/watchlist-grouping.test.ts` | Watchlist grouping merges compatible GUID chains once and orders paginated results deterministically |
 
 ### `tests/playwright/pages.spec.ts` — Page smoke tests
