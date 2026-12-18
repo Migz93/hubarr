@@ -110,23 +110,27 @@ test("signals drain active work, close resources once, and time out with a nonze
       import { createServer } from "node:http";
       import { registerShutdown } from "./src/server/shutdown.ts";
       const server = createServer((_req, res) => res.end("ok"));
+      let release;
+      const drained = new Promise(resolve => { release = resolve; });
       server.listen(0, () => {
         registerShutdown({
           server,
           timeoutMs: ${blocked ? 150 : 3000},
           stop: async () => {
             console.log("draining");
-            await ${blocked ? "new Promise(() => {})" : "new Promise(resolve => setTimeout(resolve, 100))"};
+            await ${blocked ? "new Promise(() => {})" : "drained"};
           },
           close: async () => { console.log("closed"); }
         });
+        // The success case begins with SIGINT and drains only on the repeated SIGTERM.
+        process.on("SIGTERM", () => release());
         console.log("ready");
       });
     `;
     const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
       stdio: ["ignore", "pipe", "pipe"]
     });
-    const exit = once(child, "exit");
+    const closed = once(child, "close");
     let output = "";
     let errors = "";
     child.stdout.setEncoding("utf8");
@@ -147,7 +151,7 @@ test("signals drain active work, close resources once, and time out with a nonze
     });
     const timeout = setTimeout(() => child.kill("SIGKILL"), 10_000);
     try {
-      const [code, signal] = await exit;
+      const [code, signal] = await closed;
       assert.equal(signal, null, output + errors);
       assert.equal(code, blocked ? 1 : 0, output + errors);
       assert.equal(output.match(/draining/g)?.length, 1);
@@ -159,14 +163,14 @@ test("signals drain active work, close resources once, and time out with a nonze
   }
 });
 
-
 test("shutdown closes a keep-alive connection as soon as its active response finishes", async () => {
   const script = `
     import { createServer } from "node:http";
     import { registerShutdown } from "./src/server/shutdown.ts";
+    let completeResponse;
     const server = createServer((_req, res) => {
+      completeResponse = () => res.end("ok");
       console.log("active");
-      setTimeout(() => res.end("ok"), 150);
     });
     server.keepAliveTimeout = 10_000;
     server.listen(0, "127.0.0.1", () => {
@@ -176,13 +180,15 @@ test("shutdown closes a keep-alive connection as soon as its active response fin
         stop: async () => {},
         close: async () => { console.log("closed"); }
       });
+      // Register after the shutdown handler so the response is active when close() begins.
+      process.on("SIGTERM", () => completeResponse());
       console.log("ready:" + server.address().port);
     });
   `;
   const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
     stdio: ["ignore", "pipe", "pipe"]
   });
-  const exit = once(child, "exit");
+  const closed = once(child, "close");
   let output = "";
   let errors = "";
   let response: Promise<string> | undefined;
@@ -205,7 +211,7 @@ test("shutdown closes a keep-alive connection as soon as its active response fin
   });
   const timeout = setTimeout(() => child.kill("SIGKILL"), 10_000);
   try {
-    const [code, signal] = await exit;
+    const [code, signal] = await closed;
     assert.equal(signal, null, output + errors);
     assert.equal(code, 0, output + errors);
     assert.equal(await response, "ok");
