@@ -1,6 +1,6 @@
+import { closeOutboundConnections, registerShutdown } from "./shutdown.js";
 import { createApp } from "./app.js";
 import { loadRuntimeConfig } from "./config.js";
-import { registerShutdown } from "./shutdown.js";
 import { JobScheduler } from "./job-scheduler.js";
 
 const config = loadRuntimeConfig();
@@ -221,6 +221,7 @@ registerShutdown({
   },
   close: async () => {
     await work.drain();
+    await closeOutboundConnections();
     db.close();
     await logger.close();
   }

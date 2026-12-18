@@ -37,8 +37,9 @@ An idle window is not required; running jobs may be interrupted.
 
 Hubarr handles SIGTERM and SIGINT by closing the HTTP listener, stopping
 scheduled and manual job starts, and waiting for already accepted requests
-and background work. Once drained, it closes SQLite and ends logging, then
-exits with status 0. If work cannot finish within 50 seconds, the process exits
+and background work. Once drained, it releases outbound HTTP connections,
+closes SQLite and ends logging, then exits with status 0. If work cannot finish
+within 50 seconds, the process exits
 with status 1 without closing SQLite underneath running work. Startup recovery
 handles interrupted sync records.
 

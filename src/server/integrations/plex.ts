@@ -634,7 +634,10 @@ export class PlexIntegration {
             Accept: "application/json"
           }
         });
-        if (!response.ok) continue;
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          continue;
+        }
 
         const json = (await response.json()) as {
           MediaContainer?: {
