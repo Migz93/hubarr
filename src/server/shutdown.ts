@@ -38,6 +38,14 @@ export function registerShutdown(options: {
   timeoutMs?: number;
 }) {
   let stopping = false;
+  // A connection which is active when close() begins can become idle later.
+  // Reap it after the HTTP server completes its own response bookkeeping.
+  options.server.on("request", (_req, res) => {
+    res.once("finish", () => {
+      if (stopping) setImmediate(() => options.server.closeIdleConnections());
+    });
+  });
+
   const shutdown = async (signal: NodeJS.Signals) => {
     if (stopping) return;
     stopping = true;

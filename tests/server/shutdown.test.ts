@@ -158,3 +158,59 @@ test("signals drain active work, close resources once, and time out with a nonze
     }
   }
 });
+
+
+test("shutdown closes a keep-alive connection as soon as its active response finishes", async () => {
+  const script = `
+    import { createServer } from "node:http";
+    import { registerShutdown } from "./src/server/shutdown.ts";
+    const server = createServer((_req, res) => {
+      console.log("active");
+      setTimeout(() => res.end("ok"), 150);
+    });
+    server.keepAliveTimeout = 10_000;
+    server.listen(0, "127.0.0.1", () => {
+      registerShutdown({
+        server,
+        timeoutMs: 2_000,
+        stop: async () => {},
+        close: async () => { console.log("closed"); }
+      });
+      console.log("ready:" + server.address().port);
+    });
+  `;
+  const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  const exit = once(child, "exit");
+  let output = "";
+  let errors = "";
+  let response: Promise<string> | undefined;
+  let sent = false;
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => { errors += chunk; });
+  child.stdout.on("data", (chunk: string) => {
+    output += chunk;
+    const port = output.match(/ready:(\d+)/)?.[1];
+    if (port && !response) {
+      response = fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(5000) }).then(res => res.text());
+      // Keep failures observed even if the process exits before the fetch does.
+      void response.catch(() => {});
+    }
+    if (!sent && output.includes("active")) {
+      sent = true;
+      child.kill("SIGTERM");
+    }
+  });
+  const timeout = setTimeout(() => child.kill("SIGKILL"), 10_000);
+  try {
+    const [code, signal] = await exit;
+    assert.equal(signal, null, output + errors);
+    assert.equal(code, 0, output + errors);
+    assert.equal(await response, "ok");
+    assert.match(output, /closed/);
+  } finally {
+    clearTimeout(timeout);
+  }
+});
