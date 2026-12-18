@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import test from "node:test";
+import { JobScheduler } from "../../src/server/job-scheduler.js";
+import { PendingWork } from "../../src/server/shutdown.js";
+
+test("scheduler stops new scheduled and manual jobs and drains overlapping active runs", async () => {
+  const scheduler = new JobScheduler();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let runs = 0;
+  let saves = 0;
+  scheduler.setPersistence({ load: () => null, save: () => { saves++; } });
+  scheduler.registerRecurringJob({
+    id: "job",
+    intervalMs: 60_000,
+    task: async () => { runs++; await pending; }
+  });
+  assert.equal(scheduler.runNow("job"), true);
+  const second = scheduler.runNowAndWait("job");
+  assert.equal(runs, 2);
+  let drained = false;
+  const stopped = scheduler.stop().then(() => { drained = true; });
+  await Promise.resolve();
+  assert.equal(drained, false);
+  assert.equal(scheduler.runNow("job"), false);
+  assert.equal(await scheduler.runNowAndWait("job"), false);
+  scheduler.updateJob("job", { enabled: true, intervalMs: 1_000 });
+  assert.equal(scheduler.getNextRunAt("job"), null);
+  release();
+  await stopped;
+  assert.equal(await second, true);
+  assert.equal(saves, 2);
+  assert.equal(scheduler.isRunning("job"), false);
+  await scheduler.stop();
+});
+
+test("pending work drains tasks that spawn follow-up work and handle rejections", async () => {
+  const work = new PendingWork();
+  let release!: () => void;
+  let releaseFollowUp!: () => void;
+  const start = new Promise<void>(resolve => { release = resolve; });
+  const followUp = new Promise<void>(resolve => { releaseFollowUp = resolve; });
+  void work.track(start.then(() => { void work.track(followUp); }));
+  const failed = work.track(Promise.reject(new Error("expected")));
+  await assert.rejects(failed, /expected/);
+  let drained = false;
+  const drain = work.drain().then(() => { drained = true; });
+  release();
+  await start;
+  await Promise.resolve();
+  assert.equal(drained, false);
+  releaseFollowUp();
+  await drain;
+  assert.equal(drained, true);
+});
+
+test("signals drain active work, close resources once, and time out with a nonzero exit", async () => {
+  for (const blocked of [false, true]) {
+    const script = `
+      import { createServer } from "node:http";
+      import { registerShutdown } from "./src/server/shutdown.ts";
+      const server = createServer((_req, res) => res.end("ok"));
+      server.listen(0, () => {
+        registerShutdown({
+          server,
+          timeoutMs: ${blocked ? 150 : 3000},
+          stop: async () => {
+            console.log("draining");
+            await ${blocked ? "new Promise(() => {})" : "new Promise(resolve => setTimeout(resolve, 100))"};
+          },
+          close: async () => { console.log("closed"); }
+        });
+        console.log("ready");
+      });
+    `;
+    const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    const exit = once(child, "exit");
+    let output = "";
+    let errors = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => { errors += chunk; });
+    let sent = false;
+    let repeated = false;
+    child.stdout.on("data", (chunk: string) => {
+      output += chunk;
+      if (!sent && output.includes("ready")) {
+        sent = true;
+        child.kill(blocked ? "SIGTERM" : "SIGINT");
+      }
+      if (!repeated && output.includes("draining")) {
+        repeated = true;
+        child.kill("SIGTERM");
+      }
+    });
+    const timeout = setTimeout(() => child.kill("SIGKILL"), 10_000);
+    try {
+      const [code, signal] = await exit;
+      assert.equal(signal, null, output + errors);
+      assert.equal(code, blocked ? 1 : 0, output + errors);
+      assert.equal(output.match(/draining/g)?.length, 1);
+      assert.equal(output.includes("closed"), !blocked);
+      if (blocked) assert.match(errors, /Shutdown deadline exceeded/);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+});

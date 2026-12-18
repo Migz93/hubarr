@@ -27,6 +27,7 @@ import { createGlobalRateLimiter, createSignInRateLimiter } from "./rate-limit.j
 import { ImageCacheService } from "./image-cache.js";
 import { buildManualPlexUrl, parseConnectionUrl } from "./security/connection-url.js";
 import { CredentialStorageError } from "./security/credentials.js";
+import { PendingWork } from "./shutdown.js";
 import { HubarrServices } from "./services.js";
 import { APP_VERSION, BUILD_CHANNEL, BUILD_COMMIT } from "./version.js";
 
@@ -123,9 +124,20 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   const logger = new Logger(config.dataDir, config.logLevel);
   const db = new HubarrDatabase(config, logger);
   const sessionSecret = db.getSessionSecret();
-  const imageCache = new ImageCacheService(config.dataDir, db, logger);
-  const services = new HubarrServices(db, logger, imageCache);
+  const work = new PendingWork();
+  const imageCache = new ImageCacheService(config.dataDir, db, logger, work);
+  const services = new HubarrServices(db, logger, imageCache, work);
   const app = express();
+  let stopping = false;
+  const rejectDuringShutdown = (_req: Request, res: Response, next: NextFunction) => {
+    if (stopping) {
+      res.setHeader("Connection", "close");
+      res.status(503).json({ error: "Server is shutting down." });
+      return;
+    }
+    next();
+  };
+  app.use(rejectDuringShutdown);
 
   // Enable trust proxy if configured — required for express-rate-limit to
   // correctly identify clients by their real IP when Hubarr runs behind a
@@ -159,6 +171,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   app.use(createGlobalRateLimiter(logger));
 
   app.use(express.json());
+  app.use(rejectDuringShutdown);
 
   // Session middleware
   app.use((req, _res, next) => {
@@ -190,13 +203,13 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       userId: user.id,
       displayName: user.displayName
     });
-    services.backfillUserActivityDates(user.id).catch((err) => {
+    void work.track(services.backfillUserActivityDates(user.id).catch((err) => {
       logger.warn("User activity-date backfill failed after enable", {
         userId: user.id,
         displayName: user.displayName,
         message: err instanceof Error ? err.message : String(err)
       });
-    });
+    }));
   }
 
   function setSessionCookie(res: Response, sessionId: string) {
@@ -279,16 +292,16 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     });
     db.clearIsolationFilterState();
 
-    services.upsertSelfUser().catch((err) => {
+    void work.track(services.upsertSelfUser().catch((err) => {
       logger.warn("Self user upsert failed after Plex settings save", {
         error: err instanceof Error ? err.message : String(err)
       });
-    });
-    services.discoverUsers().catch((err) => {
+    }));
+    void work.track(services.discoverUsers().catch((err) => {
       logger.warn("Plex user discovery failed after Plex settings save", {
         error: err instanceof Error ? err.message : String(err)
       });
-    });
+    }));
 
     logger.info("Plex configuration saved", {
       serverUrl: baseInput.serverUrl,
@@ -318,7 +331,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   // Plex OAuth auth
   // ---------------------------------------------------------------------------
 
-  app.post("/api/auth/plex", createSignInRateLimiter(logger), async (req, res) => {
+  app.post("/api/auth/plex", createSignInRateLimiter(logger), work.handler(async (req, res) => {
     const body = req.body as { authToken?: string };
     if (typeof body.authToken !== "string" || !body.authToken) {
       res.status(400).json({ error: "authToken is required." });
@@ -349,11 +362,11 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       logger.info("Plex owner account registered", { plexId: account.plexId, username: account.username });
 
       // Upsert self user record for watchlist tracking
-      services.upsertSelfUser().catch((err) => {
+      void work.track(services.upsertSelfUser().catch((err) => {
         logger.warn("Could not upsert self user after Plex auth", {
           error: err instanceof Error ? err.message : String(err)
         });
-      });
+      }));
     } else if (existingOwner.plexId !== account.plexId) {
       // Different Plex account — not the owner
       logger.warn("Plex login rejected: account does not match server owner", { attemptedPlexId: account.plexId });
@@ -383,7 +396,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
         avatarUrl: account.avatarUrl
       }
     });
-  });
+  }));
 
   app.post("/api/auth/logout", (req, res) => {
     const cookies = parseCookies(req.headers.cookie);
@@ -429,7 +442,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   // ---------------------------------------------------------------------------
 
   /** Step 2: discover owned Plex servers */
-  app.get("/api/setup/plex/servers", requireAuth, async (_req, res) => {
+  app.get("/api/setup/plex/servers", requireAuth, work.handler(async (_req, res) => {
     try {
       const owner = db.getPlexOwner();
       if (!owner) {
@@ -460,9 +473,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       logger.warn("Plex server discovery failed", { error: message });
       res.status(500).json({ error: message });
     }
-  });
+  }));
 
-  app.post("/api/setup/plex/save", requireAuth, async (req, res) => {
+  app.post("/api/setup/plex/save", requireAuth, work.handler(async (req, res) => {
     try {
       const result = await validateAndSavePlexConfiguration(req.body as PlexConfigPayload);
       res.json(result);
@@ -471,12 +484,12 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       logger.warn("Plex setup configuration save failed", { error: message });
       res.status(400).json({ error: message });
     }
-  });
+  }));
 
   /** Test Plex connectivity during onboarding with the provided configuration without saving */
-  app.post("/api/setup/plex/test", requireAuth, async (req, res) => {
+  app.post("/api/setup/plex/test", requireAuth, work.handler(async (req, res) => {
     await handlePlexConnectionTest(req.body as PlexConfigPayload, res);
-  });
+  }));
 
   app.get("/api/setup/status", requireAuth, (_req, res) => {
     const appSettings = db.getAppSettings();
@@ -492,7 +505,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     res.json(payload);
   });
 
-  app.get("/api/setup/plex/libraries", requireAuth, async (_req, res) => {
+  app.get("/api/setup/plex/libraries", requireAuth, work.handler(async (_req, res) => {
     try {
       const plex = services.getPlexIntegration();
       const libraries = await plex.getLibraries();
@@ -508,7 +521,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       logger.warn("Failed to fetch Plex libraries during setup", { error: message });
       res.status(400).json({ error: message });
     }
-  });
+  }));
 
   /** Persist completion of the user-selection step before preload begins. */
   app.post("/api/setup/users/complete", requireAuth, (_req, res) => {
@@ -526,7 +539,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
    * Phases emitted:
    * activity-cache → graphql-sync → publish-collections → complete
    */
-  app.get("/api/setup/preload", requireAuth, async (req, res) => {
+  app.get("/api/setup/preload", requireAuth, work.handler(async (req, res) => {
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
@@ -553,7 +566,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     }
 
     res.end();
-  });
+  }));
 
   /** Mark onboarding as fully complete so the main app becomes accessible. */
   app.post("/api/setup/complete", requireAuth, (_req, res) => {
@@ -583,14 +596,14 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     res.json(db.listUsers());
   });
 
-  app.post("/api/users/discover", requireAuth, async (_req, res) => {
+  app.post("/api/users/discover", requireAuth, work.handler(async (_req, res) => {
     const triggered = scheduler?.runNow("users-discover") ?? false;
     if (!triggered) {
       res.status(404).json({ error: "User discovery job is not registered." });
       return;
     }
     res.json({ triggered: true });
-  });
+  }));
 
   app.post("/api/users/bulk", requireAuth, (req, res) => {
     const body = req.body as { ids?: unknown; enabled?: unknown };
@@ -628,12 +641,12 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       return user && !user.enabled;
     });
     if (disabledUsers.length > 0) {
-      void services.cleanupDisabledUserCollections(disabledUsers).catch((error) => {
+      void work.track(services.cleanupDisabledUserCollections(disabledUsers).catch((error) => {
         logger.error("Disabled-user collection cleanup failed after bulk user update", {
           userCount: disabledUsers.length,
           message: error instanceof Error ? error.message : String(error)
         });
-      });
+      }));
     }
     res.json({ updated });
   });
@@ -740,13 +753,13 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
         startUserActivityDateBackfill(user);
       }
       if (updatePayload.enabled === false && previousUser?.enabled && !user.enabled) {
-        void services.cleanupDisabledUserCollections([previousUser]).catch((error) => {
+        void work.track(services.cleanupDisabledUserCollections([previousUser]).catch((error) => {
           logger.error("Disabled-user collection cleanup failed after user update", {
             userId: previousUser.id,
             displayName: previousUser.displayName,
             message: error instanceof Error ? error.message : String(error)
           });
-        });
+        }));
       }
       res.json(user);
     } catch (error) {
@@ -754,14 +767,14 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     }
   });
 
-  app.post("/api/users/:id/sync", requireAuth, async (req, res) => {
+  app.post("/api/users/:id/sync", requireAuth, work.handler(async (req, res) => {
     try {
       const result = await services.runUserSync(Number(req.params.id));
       res.json(result);
     } catch (error) {
       res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
     }
-  });
+  }));
 
   // ---------------------------------------------------------------------------
   // Watchlists
@@ -831,7 +844,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     res.json(db.getWatchlistGrouped({ userId, mediaType, availability, sortBy, page, pageSize }));
   });
 
-  app.get("/api/watchlists/enrich", requireAuth, async (req, res) => {
+  app.get("/api/watchlists/enrich", requireAuth, work.handler(async (req, res) => {
     const plexItemId = req.query["plexItemId"];
     if (typeof plexItemId !== "string" || !plexItemId) {
       res.status(400).json({ error: "plexItemId is required." });
@@ -845,9 +858,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     } catch {
       res.json(null);
     }
-  });
+  }));
 
-  app.post("/api/watchlists/refresh", requireAuth, async (_req, res) => {
+  app.post("/api/watchlists/refresh", requireAuth, work.handler(async (_req, res) => {
     try {
       const run = await services.refreshAllWatchlists();
       res.json(run);
@@ -855,7 +868,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       logger.warn("Manual watchlist refresh failed", { error: error instanceof Error ? error.message : String(error) });
       res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
     }
-  });
+  }));
 
   // ---------------------------------------------------------------------------
   // History
@@ -1037,7 +1050,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   });
 
   /** Plex library dropdown data */
-  app.get("/api/settings/plex/libraries", requireAuth, async (_req, res) => {
+  app.get("/api/settings/plex/libraries", requireAuth, work.handler(async (_req, res) => {
     try {
       const plex = services.getPlexIntegration();
       const libraries = await plex.getLibraries();
@@ -1053,9 +1066,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       logger.warn("Failed to fetch Plex libraries for settings", { error: message });
       res.status(400).json({ error: message });
     }
-  });
+  }));
 
-  app.post("/api/settings/plex/save", requireAuth, async (req, res) => {
+  app.post("/api/settings/plex/save", requireAuth, work.handler(async (req, res) => {
     try {
       const result = await validateAndSavePlexConfiguration(req.body as PlexConfigPayload);
       res.json(result);
@@ -1064,9 +1077,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       logger.warn("Plex settings save failed", { error: message });
       res.status(400).json({ error: message });
     }
-  });
+  }));
 
-  app.post("/api/settings/plex/repair", requireAuth, async (req, res) => {
+  app.post("/api/settings/plex/repair", requireAuth, work.handler(async (req, res) => {
     try {
       const connection = db.getPlexSettingsView();
       if (!connection) {
@@ -1107,12 +1120,12 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       const message = connectionError(error, "Could not validate the saved Plex server connection.");
       res.status(400).json({ error: message });
     }
-  });
+  }));
 
   /** Test Plex connectivity with the provided configuration without saving */
-  app.post("/api/settings/plex/test", requireAuth, async (req, res) => {
+  app.post("/api/settings/plex/test", requireAuth, work.handler(async (req, res) => {
     await handlePlexConnectionTest(req.body as PlexConfigPayload, res);
-  });
+  }));
 
   /** Log viewer */
   app.get("/api/settings/logs", requireAuth, (req, res) => {
@@ -1190,7 +1203,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     res.json({ results, pageInfo: { page, pageSize, pages, total } });
   });
 
-  app.post("/api/settings/reset-collections", requireAuth, async (_req, res) => {
+  app.post("/api/settings/reset-collections", requireAuth, work.handler(async (_req, res) => {
     try {
       const result = await services.resetCollections();
       res.json(result);
@@ -1198,7 +1211,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       logger.warn("Collection reset failed", { error: error instanceof Error ? error.message : String(error) });
       res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
     }
-  });
+  }));
 
   /** Job status */
   app.get("/api/settings/jobs", requireAuth, (_req, res) => {
@@ -1358,7 +1371,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   });
 
   /** Trigger a job immediately */
-  app.post("/api/settings/jobs/:id/run", requireAuth, async (req, res) => {
+  app.post("/api/settings/jobs/:id/run", requireAuth, work.handler(async (req, res) => {
     const jobId = req.params.id;
     try {
       if (jobId === "collection-publish") {
@@ -1429,9 +1442,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
         res.json({ triggered: true });
       } else if (jobId === "activity-cache-fetch") {
         logger.info("Manual job run requested", { jobId });
-        services.syncActivityCache().catch((err) => {
+        void work.track(services.syncActivityCache().catch((err) => {
           logger.warn("Manual activity cache fetch failed", { error: err instanceof Error ? err.message : String(err) });
-        });
+        }));
         res.json({ triggered: true });
       } else if (jobId === "watchlist-cleanup") {
         const settings = db.getAppSettings();
@@ -1454,9 +1467,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
         logger.info("Manual job run requested", meta);
         res.json({ triggered: true });
       } else if (jobId === "seerr-request-sync") {
-        services.runSeerrRequestSync({ mode: "all", triggeredBy: "manual" }).catch((err) => {
+        void work.track(services.runSeerrRequestSync({ mode: "all", triggeredBy: "manual" }).catch((err) => {
           logger.warn("Manual Seerr request sync failed", { error: err instanceof Error ? err.message : String(err) });
-        });
+        }));
         res.json({ triggered: true });
       } else {
         res.status(404).json({ error: "Unknown job." });
@@ -1464,7 +1477,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     } catch (error) {
       res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
     }
-  });
+  }));
 
   /** Update job schedule (reconciliation interval only) */
   app.patch("/api/settings/jobs/:id", requireAuth, (req, res) => {
@@ -1580,7 +1593,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   // Seerr settings
   // ---------------------------------------------------------------------------
 
-  app.patch("/api/settings/seerr", requireAuth, async (req, res) => {
+  app.patch("/api/settings/seerr", requireAuth, work.handler(async (req, res) => {
     const body = req.body as SeerrSettingsPatch;
     const current = db.getSeerrSettings();
     const revision = db.getSeerrSettingsRevision();
@@ -1636,28 +1649,28 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
 
     // Kick off auto-matching whenever settings change and Seerr is enabled.
     if (validatedSeerr) {
-      validatedSeerr.getUsers()
+      void work.track(validatedSeerr.getUsers()
         .then((seerrUsers) => services.syncSeerrUserMappings(seerrUsers))
         .catch((err) => {
           logger.warn("Seerr auto-match sync failed after settings update", {
             message: err instanceof Error ? err.message : String(err)
           });
-        });
+        }));
 
       // Run the Seerr Request Sync job so newly-missing items get their state
       // refreshed immediately without the user needing to trigger it manually.
-      services.runSeerrRequestSync({ mode: "all", triggeredBy: "manual" }).catch((err) => {
+      void work.track(services.runSeerrRequestSync({ mode: "all", triggeredBy: "manual" }).catch((err) => {
         logger.warn("Seerr request sync failed after settings save", {
           message: err instanceof Error ? err.message : String(err)
         });
-      });
+      }));
     }
 
     res.json(db.getSeerrSettingsView());
-  });
+  }));
 
   /** Test Seerr connectivity with provided or stored credentials */
-  app.post("/api/settings/seerr/test", requireAuth, async (req, res) => {
+  app.post("/api/settings/seerr/test", requireAuth, work.handler(async (req, res) => {
     const body = req.body as { baseUrl?: unknown; apiKey?: unknown };
     if ((body.baseUrl !== undefined && typeof body.baseUrl !== "string") ||
         (body.apiKey !== undefined && typeof body.apiKey !== "string")) {
@@ -1684,10 +1697,10 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     } catch (err) {
       res.status(400).json({ ok: false, error: connectionError(err, "Could not connect to Seerr.") });
     }
-  });
+  }));
 
   /** List Seerr users for the mapping dropdown */
-  app.get("/api/settings/seerr/users", requireAuth, async (_req, res) => {
+  app.get("/api/settings/seerr/users", requireAuth, work.handler(async (_req, res) => {
     try {
       const { baseUrl } = db.getSeerrSettings();
       const apiKey = baseUrl ? db.getSeerrApiKey() : "";
@@ -1700,7 +1713,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     } catch (err) {
       res.status(400).json({ error: connectionError(err, "Could not fetch users from Seerr.") });
     }
-  });
+  }));
 
   // ---------------------------------------------------------------------------
   // Seerr user links
@@ -1805,7 +1818,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   });
 
   /** Manually trigger a Seerr request for a watchlist item */
-  app.post("/api/watchlists/request", requireAuth, async (req, res) => {
+  app.post("/api/watchlists/request", requireAuth, work.handler(async (req, res) => {
     const body = req.body as { userId?: number; plexItemId?: string };
     if (typeof body.userId !== "number" || typeof body.plexItemId !== "string" || !body.plexItemId) {
       res.status(400).json({ error: "userId and plexItemId are required." });
@@ -1817,7 +1830,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
     }
-  });
+  }));
 
   const handleIntegrationInputError: ErrorRequestHandler = (err, _req, res, next) => {
     if (res.headersSent) {
@@ -1848,5 +1861,5 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     });
   }
 
-  return { app, db, services, logger };
+  return { app, db, services, logger, work, stopAcceptingWork: () => { stopping = true; } };
 }

@@ -1,3 +1,4 @@
+import { PendingWork } from "./shutdown.js";
 import crypto from "node:crypto";
 import type {
   AppSettings,
@@ -205,7 +206,8 @@ export class HubarrServices {
   constructor(
     private readonly db: HubarrDatabase,
     private readonly logger: Logger,
-    private readonly imageCache: ImageCacheService
+    private readonly imageCache: ImageCacheService,
+    private readonly work = new PendingWork()
   ) {}
 
   getPlexIntegration() {
@@ -380,7 +382,7 @@ export class HubarrServices {
       const timer = new Promise<T>((_, reject) => {
         timerId = setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms);
       });
-      return Promise.race([promise, timer]).finally(() => clearTimeout(timerId));
+      return Promise.race([this.work.track(promise), timer]).finally(() => clearTimeout(timerId));
     };
 
     session.promise = (async () => {
@@ -418,7 +420,7 @@ export class HubarrServices {
 
         const onboardingLimit = pLimit(PLEX_SYNC_CONCURRENCY);
         await Promise.all(trackedUsers.map((user) =>
-          onboardingLimit(async () => {
+          this.work.track(onboardingLimit(async () => {
             const syncPromise = this.syncUser(user, runId);
             let timedOut = false;
             try {
@@ -459,7 +461,7 @@ export class HubarrServices {
               onboardingCompleted++;
               emit("graphql-sync", "running", `Syncing watchlists (${onboardingCompleted}/${total})...`, { progress: onboardingCompleted, total });
             }
-          })
+          }))
         ));
 
         const runStatus = succeeded === total ? "success" : "error";
@@ -1068,7 +1070,7 @@ export class HubarrServices {
     if (plexSettings) {
       const imageLimit = pLimit(5);
       await Promise.all(mergedWithDates.map((item) =>
-        imageLimit(async () => {
+        this.work.track(imageLimit(async () => {
           try {
             if (!item.thumb) return;
             if (item.thumb.startsWith("/")) {
@@ -1093,7 +1095,7 @@ export class HubarrServices {
               message: err instanceof Error ? err.message : String(err)
             });
           }
-        })
+        }))
       ));
     }
 
@@ -1693,7 +1695,7 @@ export class HubarrServices {
     let completed = 0;
 
     await Promise.all(friends.map((friend) =>
-      limit(async () => {
+      this.work.track(limit(async () => {
         const rssDateMap = rssMaps
           ? (friend.isSelf ? rssMaps.self : (rssMaps.byAuthor.get(friend.plexUserId) ?? new Map()))
           : undefined;
@@ -1717,7 +1719,7 @@ export class HubarrServices {
           completed++;
           this.updateRunProgressSummary(runId, "full", completed, friends.length);
         }
-      })
+      }))
     ));
 
     if (failures.length > 0) {
@@ -1867,7 +1869,7 @@ export class HubarrServices {
     let publishCompleted = 0;
 
     await Promise.all(friends.map((friend) =>
-      publishLimit(async () => {
+      this.work.track(publishLimit(async () => {
         try {
           const publishFailures = await this.publishUserCollections(friend, this.db.getWatchlistItems(friend.id), runId, force, plex);
           if (publishFailures.length > 0) {
@@ -1897,7 +1899,7 @@ export class HubarrServices {
           publishCompleted++;
           this.updateRunProgressSummary(runId, "publish", publishCompleted, friends.length);
         }
-      })
+      }))
     ));
 
     const isolationFailure = await this.applyIsolationFilters(friends, runId, force, plex);

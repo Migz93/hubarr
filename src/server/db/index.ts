@@ -60,6 +60,10 @@ export class HubarrDatabase {
     }
   }
 
+  close(): void {
+    this.db.close();
+  }
+
   getSessionSecret(): string {
     return this.sessionSecret;
   }

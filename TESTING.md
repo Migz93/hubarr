@@ -23,7 +23,7 @@ validation stays focused on the task.
 
 | Workflow check | What it checks |
 |---|---|
-| Docker AMD64 build and startup | Production Docker build, fresh unconfigured startup, container health and HTTP endpoint, SQLite native module, writable `/config`, and non-root app process |
+| Docker AMD64 build and startup | Production Docker build, fresh unconfigured startup, container health and HTTP endpoint, SQLite native module, writable `/config`, non-root app process, graceful stop and restart using the same storage |
 | Docker ARM64 build | Production Docker build under QEMU for `linux/arm64`; startup is not tested |
 
 These run automatically on pull requests without publishing images. Builds need
@@ -170,6 +170,10 @@ instance.
 ## Test Suite
 
 ### Server tests
+
+`shutdown.test.ts` exercises the scheduler stop/drain lifecycle and the shared
+shutdown handler, including repeated signals and a bounded failure when work
+cannot drain.
 
 | File | What it checks |
 |---|---|
