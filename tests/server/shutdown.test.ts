@@ -52,13 +52,19 @@ test("unexpected background execution rejection is reported for manual and timer
     });
     scheduler.registerRecurringJob({
       id: "job",
-      intervalMs: scheduled ? 5 : 60_000,
+      intervalMs: 5,
+      enabled: scheduled,
       task: async () => {}
     });
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       if (!scheduled) scheduler.runNow("job");
-      assert.equal(await rejected, "Job execution rejected");
+      const deadline = new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error("Job rejection was not reported")), 2_000);
+      });
+      assert.equal(await Promise.race([rejected, deadline]), "Job execution rejected");
     } finally {
+      clearTimeout(timeout);
       await scheduler.stop();
     }
   }
