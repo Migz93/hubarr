@@ -1,4 +1,5 @@
 import type { Server } from "node:http";
+import { getGlobalDispatcher } from "undici";
 import type { RequestHandler, Request, Response, NextFunction } from "express";
 
 // Work may outlive the HTTP response which initiated it. Track the actual
@@ -29,6 +30,12 @@ export class PendingWork {
       await Promise.allSettled(this.pending);
     }
   }
+}
+
+// After all accepted outbound work has settled, release the HTTP connection
+// pools, including response streams a completed integration request discarded.
+export async function closeOutboundConnections(): Promise<void> {
+  await getGlobalDispatcher().destroy();
 }
 
 export function registerShutdown(options: {

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createServer } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 import type { Logger } from "../../src/server/logger.js";
 import { JobScheduler } from "../../src/server/job-scheduler.js";
@@ -108,6 +112,9 @@ test("signals drain active work, close resources once, and time out with a nonze
   for (const blocked of [false, true]) {
     const script = `
       import { createServer } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
       import { registerShutdown } from "./src/server/shutdown.ts";
       const server = createServer((_req, res) => res.end("ok"));
       let release;
@@ -166,6 +173,9 @@ test("signals drain active work, close resources once, and time out with a nonze
 test("shutdown closes a keep-alive connection as soon as its active response finishes", async () => {
   const script = `
     import { createServer } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
     import { registerShutdown } from "./src/server/shutdown.ts";
     let completeResponse;
     const server = createServer((_req, res) => {
@@ -218,5 +228,58 @@ test("shutdown closes a keep-alive connection as soon as its active response fin
     assert.match(output, /closed/);
   } finally {
     clearTimeout(timeout);
+  }
+});
+
+test("the normal server entrypoint releases an abandoned outbound response at shutdown", async () => {
+  const fixture = mkdtempSync(path.join(tmpdir(), "hubarr-shutdown-outbound-"));
+  let connected = false;
+  let released = false;
+  const upstream = createServer((_req, res) => {
+    connected = true;
+    res.writeHead(503, { "content-type": "text/plain" });
+    res.write("unavailable");
+    res.once("close", () => { released = true; });
+    // Deliberately leave the body open; a completed request must not hold Node alive.
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const address = upstream.address();
+  assert.ok(address && typeof address !== "string");
+  // As at production startup, initialize Undici before the first outbound fetch.
+  // Preload an unconsumed response, then let the real entrypoint own shutdown.
+  const preload = "data:text/javascript," + encodeURIComponent(`await fetch("http://127.0.0.1:${address.port}")`);
+  const child = spawn(process.execPath, ["--import", "tsx", "--import", "undici", "--import", preload, "src/server/index.ts"], {
+    env: { ...process.env, DATA_DIR: fixture, PORT: "0", LOG_LEVEL: "info" },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  const closed = once(child, "close");
+  let output = "";
+  let errors = "";
+  let sent = false;
+  let stillOpenAtShutdown = false;
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => { errors += chunk; });
+  child.stdout.on("data", (chunk: string) => {
+    output += chunk;
+    if (!sent && output.includes("Hubarr listening")) {
+      sent = true;
+      stillOpenAtShutdown = connected && !released;
+      child.kill("SIGTERM");
+    }
+  });
+  const timeout = setTimeout(() => child.kill("SIGKILL"), 10_000);
+  try {
+    const [code, signal] = await closed;
+    assert.equal(stillOpenAtShutdown, true);
+    assert.equal(signal, null, output + errors);
+    assert.equal(code, 0, output + errors);
+    assert.match(output, /Shutdown complete/);
+  } finally {
+    clearTimeout(timeout);
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+    rmSync(fixture, { recursive: true, force: true });
   }
 });
