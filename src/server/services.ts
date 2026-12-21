@@ -3879,6 +3879,8 @@ export class HubarrServices {
 
       if (!tmdbId) {
         if (!this.isCurrentMissingSeerrItem(friend.id, item)) continue;
+        const previous = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+        if (previous && ["created", "already_requested", "already_available", "added_directly"].includes(previous.outcome ?? "")) continue;
         if (autoRequest && statusOwnerCurrent()) {
           this.db.upsertSeerrRequestState({
             userId: friend.id,

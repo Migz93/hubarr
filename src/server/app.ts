@@ -1879,7 +1879,14 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     }
     const latestByUser = new Map<number, SeerrRequestState>();
     for (const itemId of groupIds) {
-      for (const state of db.listSeerrRequestStatesForItem(itemId)) {
+      for (const state of db.listSeerrRequestStatesForItem(itemId, true)) {
+        if (state.outcome === "skipped_missing_ids") {
+          const item = selectedItems.get(state.userId)
+            ?? db.getWatchlistItem(state.userId, plexItemId)
+            ?? db.getWatchlistItem(state.userId, state.plexItemId);
+          // Filter stale skips before selecting the latest state per owner.
+          if (item && extractTmdbId(item.guids ?? [])) continue;
+        }
         const existing = latestByUser.get(state.userId);
         if (!existing || state.updatedAt > existing.updatedAt ||
             (state.updatedAt === existing.updatedAt && state.id > existing.id)) {
@@ -1887,15 +1894,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
         }
       }
     }
-    const states = Array.from(latestByUser.values()).filter((state) => {
-      if (state.outcome !== "skipped_missing_ids") return true;
-      const item = selectedItems.get(state.userId)
-        ?? db.getWatchlistItem(state.userId, plexItemId)
-        ?? db.getWatchlistItem(state.userId, state.plexItemId);
-      // A prior sync can have skipped an item before Plex supplied the ID.
-      // Keep that stale skip from suppressing the now-valid manual action.
-      return !item || !extractTmdbId(item.guids ?? []);
-    }).map((state) => ({ ...state, canResolveMapping: mappingAllowsRequest(state.userId) }));
+    const states = Array.from(latestByUser.values()).map((state) => ({
+      ...state, canResolveMapping: mappingAllowsRequest(state.userId)
+    }));
     if (req.query.includeEligibility === "true") {
       const eligibleUserIds = db.listUsers().filter((user) => mappingAllowsRequest(user.id)).map((user) => user.id);
       res.json({ states, eligibleUserIds });

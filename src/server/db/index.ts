@@ -535,8 +535,8 @@ export class HubarrDatabase {
     return seerrRepo.getSeerrRequestState(this.db, userId, plexItemId);
   }
 
-  listSeerrRequestStatesForItem(plexItemId: string): SeerrRequestState[] {
-    return seerrRepo.listSeerrRequestStatesForItem(this.db, plexItemId);
+  listSeerrRequestStatesForItem(plexItemId: string, includeAll = false): SeerrRequestState[] {
+    return seerrRepo.listSeerrRequestStatesForItem(this.db, plexItemId, includeAll);
   }
 
   listSeerrRequestStatesForUser(userId: number): SeerrRequestState[] {

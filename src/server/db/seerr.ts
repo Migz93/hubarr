@@ -368,7 +368,8 @@ export function getSeerrRequestState(
 
 export function listSeerrRequestStatesForItem(
   db: Database.Database,
-  plexItemId: string
+  plexItemId: string,
+  includeAll = false
 ): SeerrRequestState[] {
   const normalizedPlexItemId = normalizeIdentifierValue(plexItemId);
   const rows = db
@@ -406,6 +407,8 @@ export function listSeerrRequestStatesForItem(
       ORDER BY s.updated_at DESC, s.id DESC
     `)
     .all(normalizedPlexItemId, normalizedPlexItemId, normalizedPlexItemId, normalizedPlexItemId) as SeerrRequestStateRow[];
+
+  if (includeAll) return rows.map(rowToRequestState);
 
   const latestByUser = new Map<number, SeerrRequestStateRow>();
   for (const row of rows) {
