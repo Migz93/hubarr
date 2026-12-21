@@ -3740,33 +3740,9 @@ export class HubarrServices {
       return;
     }
 
-    if (!link?.effectiveSeerrUserId && !canResolveMapping) {
-      // Only record skipped state when auto-request is on — otherwise it's noise
-      if (autoRequest) {
-        for (const item of missingItems) {
-          this.db.upsertSeerrRequestState({
-            userId: friend.id,
-            plexItemId: item.plexItemId,
-            outcome: "skipped_unlinked_user",
-            effectiveSeerrUserId: null,
-            executionSeerrUserId: null
-          });
-          this.db.addSyncRunItem(runId, "seerr.request.skipped", "success", {
-            userId: friend.id,
-            displayName: friend.displayName,
-            plexItemId: item.plexItemId,
-            title: item.title,
-            reason: "unlinked_user"
-          }, friend.id);
-        }
-        this.logger.warn("Seerr requests skipped — user has no Seerr mapping", {
-          userId: friend.id,
-          displayName: friend.displayName,
-          itemCount: missingItems.length
-        });
-      }
-      return;
-    }
+    // Work was captured before this user was processed. An explicit opt-out
+    // may have arrived in the meantime; preserve previous request outcomes.
+    if (!link?.effectiveSeerrUserId && !canResolveMapping) return;
 
     let requesterSeerrUserId = link?.effectiveSeerrUserId ?? null;
     let executionSeerrUserId = requesterSeerrUserId && seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId

@@ -2007,3 +2007,38 @@ test("an unresolved mapping does not erase a previously confirmed Seerr request"
     cleanup();
   }
 });
+
+test("opting out before queued user work preserves previous confirmed requests", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([
+      { plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null },
+      { plexUserId: "bob-uuid", username: "bob", displayName: "Bob", avatarUrl: null }
+    ]);
+    const [alice, bob] = db.listUsers();
+    db.updateUser(alice.id, { enabled: true });
+    db.updateUser(bob.id, { enabled: true });
+    db.upsertSeerrUserLink({ userId: alice.id, manualSeerrUserId: 501 });
+    db.upsertSeerrUserLink({ userId: bob.id, manualSeerrUserId: 502 });
+    db.upsertWatchlistItem(alice.id, missingItem("movie-1", "First"));
+    db.upsertWatchlistItem(bob.id, missingItem("movie-2", "Second"));
+    db.upsertSeerrRequestState({ userId: bob.id, plexItemId: "movie-2", outcome: "created", tmdbId: 2, seerrRequestId: 42, effectiveSeerrUserId: 502 });
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (id: number) => {
+      assert.equal(id, 1);
+      db.upsertSeerrUserLink({ userId: bob.id, manualSeerrUserId: -1 });
+      return { id: 1, status: 5 };
+    });
+    await service.runSeerrRequestSync();
+    assert.equal(db.getSeerrRequestState(bob.id, "movie-2")?.outcome, "created");
+    assert.equal(db.getSeerrRequestState(bob.id, "movie-2")?.seerrRequestId, 42);
+  } finally {
+    cleanup();
+  }
+});
