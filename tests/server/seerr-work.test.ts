@@ -196,6 +196,7 @@ test("automatic Seerr import targets a single Plex account and respects mappings
   const imports: string[][] = [];
   const requests: Array<{ mediaId: number; requester: string | null; userId?: number }> = [];
   const seen = new Set<number>();
+  let plexLookupAvailable = true;
 
   t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
     const request = input instanceof Request ? input : new Request(input);
@@ -204,6 +205,7 @@ test("automatic Seerr import targets a single Plex account and respects mappings
       return Response.json({ MediaContainer: { machineIdentifier: "test-server" } });
     }
     if (url.hostname === "plex.tv" && url.pathname === "/api/users") {
+      if (!plexLookupAvailable) return new Response(null, { status: 500 });
       return new Response(`<MediaContainer>
         <User id="11" username="alice"><Server machineIdentifier="test-server" /></User>
         <User id="99" username="alice"><Server machineIdentifier="another-server" /></User>
@@ -306,10 +308,30 @@ test("automatic Seerr import targets a single Plex account and respects mappings
     await service.runSeerrRequestSync({
       mode: "all",
       triggeredBy: "settings",
-      settingsRevision: db.getSeerrSettingsRevision(),
-      connectionChanged: false
+      settingsRevision: db.getSeerrSettingsRevision()
     });
     assert.equal(db.getSeerrUserLink(userId("existing"))?.effectiveSeerrUserId, 501);
+    // A later Seerr connection can reuse the same record ID for another Plex account.
+    // With no matching username or Plex ID, it must never retain the old link.
+    seerrUsers[0] = { id: 501, plexUsername: "unrelated", plexId: 900 };
+    plexLookupAvailable = false;
+    db.updateSeerrSettings({ autoRequestEnabled: false });
+    await service.runSeerrRequestSync({
+      mode: "all",
+      triggeredBy: "settings",
+      settingsRevision: db.getSeerrSettingsRevision()
+    });
+    assert.equal(db.getSeerrUserLink(userId("existing"))?.effectiveSeerrUserId, null);
+
+    // Numeric matching can recover once the correct account reappears.
+    seerrUsers[0] = { id: 505, plexUsername: "previous-username", plexId: 12 };
+    plexLookupAvailable = true;
+    await service.runSeerrRequestSync({
+      mode: "all",
+      triggeredBy: "settings",
+      settingsRevision: db.getSeerrSettingsRevision()
+    });
+    assert.equal(db.getSeerrUserLink(userId("existing"))?.effectiveSeerrUserId, 505);
   } finally {
     cleanup();
   }

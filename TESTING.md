@@ -177,7 +177,7 @@ instance.
 | `tests/server/collection-order-validation.test.ts` | Collection ordering is republished when live order drifts, and validation failures retain retry state and history |
 | `tests/server/config.test.ts` | Runtime log-level configuration accepts supported levels and safely falls back for invalid values |
 | `tests/server/credential-migration.test.ts` | Credential migration rolls back atomically and a SQLite backup restores the key, credentials and sessions together |
-| `tests/server/integration-connections.test.ts` | Plex and Seerr return safe connection metadata, and Plex server repair verifies the saved server before replacing its credential |
+| `tests/server/integration-connections.test.ts` | Plex and Seerr return safe connection metadata, and Plex server repair verifies the saved server before replacing its credential, and the optional Seerr import setting defaults off and persists changes |
 | `tests/server/dashboard.test.ts` | Dashboard GUID merge chains collapse duplicates without merging movies and shows |
 | `tests/server/disabled-user-cleanup.test.ts` | Disabled-user collection cleanup handles Plex, database-only fallback, bulk scans, and deletion failures safely |
 | `tests/server/history-progress.test.ts` | Running history summaries refresh and activity filtering separates changes from no-change runs |
@@ -189,7 +189,7 @@ instance.
 | `tests/server/plex-user-discovery.test.ts` | Plex user discovery includes shared users resolved through the Community API and falls back to friends when the broader account list is unavailable |
 | `tests/server/rate-limit-logging.test.ts` | Pipelined warning races, one warning per client/window, independent clients and window reset |
 | `tests/server/rate-limit.test.ts` | Global and sign-in rate limiters: exempt paths aren't counted, the request past each limit gets a JSON 429, only failed sign-ins count, and one warning is logged per client per window |
-| `tests/server/seerr-work.test.ts` | Seerr work respects user settings, skips unused credentials and preserves request state when a configured credential is unreadable, stops after Seerr is disabled during a run, imports only eligible Plex accounts, preserves manual mappings and opt-outs, retries ambiguous import failures without duplicates, retains numeric Plex ID mappings across settings saves, isolates title-status failures, and rechecks opt-outs during lookup and between requests |
+| `tests/server/seerr-work.test.ts` | Seerr work respects user settings, skips unused credentials and preserves request state when a configured credential is unreadable, stops after Seerr is disabled during a run, imports only eligible Plex accounts, preserves manual mappings and opt-outs, retries ambiguous import failures without duplicates, revalidates numeric Plex ID mappings across settings saves and avoids reusing unverifiable accounts, isolates title-status failures, and rechecks opt-outs during lookup and between requests |
 | `tests/server/shutdown.test.ts` | Scheduler stop and drain, rejected background work, parallel work tracking, repeated signals, active keep-alive connections, discarded outbound response sockets, and bounded drain failure |
 | `tests/server/watchlist-grouping.test.ts` | Watchlist grouping merges compatible GUID chains once and orders paginated results deterministically |
 

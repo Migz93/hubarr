@@ -77,7 +77,7 @@ function isCustomCollectionSort(sortOrder: CollectionSortOrder): boolean {
 
 type SeerrRequestSyncScope =
   | { mode: "all"; triggeredBy: "manual" | "full" }
-  | { mode: "all"; triggeredBy: "settings"; settingsRevision: string | null; connectionChanged: boolean }
+  | { mode: "all"; triggeredBy: "settings"; settingsRevision: string | null }
   | { mode: "user"; userId: number; triggeredBy: "user" }
   | { mode: "items"; userId: number; items: WatchlistItem[]; triggeredBy: "rss" };
 
@@ -3389,7 +3389,7 @@ export class HubarrServices {
           try {
             const users = await this.buildSeerrIntegration(connection.baseUrl, connection.apiKey).getUsers();
             if (this.db.getSeerrSettingsRevision() === scope.settingsRevision) {
-              await this.syncSeerrUserMappings(users, !scope.connectionChanged);
+              await this.syncSeerrUserMappings(users);
             }
           } catch (err) {
             this.logger.warn("Seerr auto-match sync failed after settings update", {
@@ -3482,26 +3482,28 @@ export class HubarrServices {
    * Updates auto_matched_seerr_user_id and recomputes effective IDs.
    * Manual overrides are always preserved.
    */
-  private async syncSeerrUserMappings(seerrUsers: SeerrUser[], sameConnection: boolean): Promise<void> {
+  private async syncSeerrUserMappings(seerrUsers: SeerrUser[]): Promise<void> {
     const users = this.db.listUsers();
     const revision = this.db.getSeerrSettingsRevision();
+    const hasPlexIds = seerrUsers.some((entry) => entry.plexId != null);
+    let plex: PlexIntegration | undefined;
 
     for (const user of users) {
       let match = SeerrIntegration.autoMatchUser(seerrUsers, user.username);
       const existing = this.db.getSeerrUserLink(user.id);
-      const previousMatch = seerrUsers.find((entry) => entry.id === existing?.autoMatchedSeerrUserId);
-      if (previousMatch?.plexId && match?.id !== previousMatch.id) {
-        // An import can link an account by numeric ID even if Seerr's username
-        // is stale. Revalidate that identity before replacing the mapping.
+      // An import can link an account by numeric ID even if Seerr's username
+      // is stale. Revalidate against the current Plex and Seerr identities;
+      // a previous Seerr user ID by itself is not proof of identity.
+      if (hasPlexIds && (!match || (existing?.autoMatchedSeerrUserId != null && match.id !== existing.autoMatchedSeerrUserId))) {
         try {
-          const plexId = await this.getPlexIntegration().resolveSeerrImportPlexId(user);
+          plex ??= this.getPlexIntegration();
+          const plexId = await plex.resolveSeerrImportPlexId(user);
           match = seerrUsers.find((entry) => entry.plexId === Number(plexId)) ?? match;
         } catch (err) {
-          this.logger.warn("Could not revalidate Seerr user's Plex account ID", {
+          this.logger.debug("Could not resolve Plex account ID during Seerr user matching", {
             userId: user.id,
             error: err instanceof Error ? err.message : String(err)
           });
-          if (sameConnection) match = previousMatch;
         }
       }
 

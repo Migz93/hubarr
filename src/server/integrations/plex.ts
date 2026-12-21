@@ -1034,6 +1034,8 @@ export class PlexIntegration {
     return [...new Set((await this.fetchSharedServerAccounts()).map((user) => user.username))];
   }
 
+  private sharedAccountIdsForSeerr?: Promise<Array<{ id: string; username: string }>>;
+
   async resolveSeerrImportPlexId(user: UserRecord): Promise<string> {
     const username = user.username.trim().toLowerCase();
     if (user.isSelf) {
@@ -1043,7 +1045,8 @@ export class PlexIntegration {
       }
       throw new Error("Could not verify the Plex account ID for the server owner.");
     }
-    const matches = (await this.fetchSharedServerAccounts())
+    this.sharedAccountIdsForSeerr ??= this.fetchSharedServerAccounts();
+    const matches = (await this.sharedAccountIdsForSeerr)
       .filter((account) => account.username.toLowerCase() === username);
     if (matches.length !== 1 || !/^[1-9][0-9]*$/.test(matches[0].id)) {
       throw new Error("Could not resolve a unique Plex account ID with access to the configured server.");

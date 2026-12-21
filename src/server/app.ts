@@ -1654,8 +1654,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       void work.track(services.runSeerrRequestSync({
         mode: "all",
         triggeredBy: "settings",
-        settingsRevision: db.getSeerrSettingsRevision(),
-        connectionChanged: !current.enabled || baseUrl !== current.baseUrl || patch.apiKey !== undefined
+        settingsRevision: db.getSeerrSettingsRevision()
       }).catch((err) => {
         logger.warn("Seerr request sync failed after settings save", {
           message: err instanceof Error ? err.message : String(err)

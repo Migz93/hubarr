@@ -143,6 +143,12 @@ test("integration routes return connection metadata and recover from unreadable 
   const savedSeerr = await request("/api/settings/seerr", "PATCH", seerr);
   assert.equal(savedSeerr.data.enabled, true);
   assert.equal(savedSeerr.data.apiKeyConfigured, true);
+  assert.equal(savedSeerr.data.autoImportPlexUsers, false);
+  const importEnabled = await request("/api/settings/seerr", "PATCH", { autoImportPlexUsers: true });
+  assert.equal(importEnabled.status, 200);
+  assert.equal(importEnabled.data.autoImportPlexUsers, true);
+  assert.equal(db.getSeerrSettings().autoImportPlexUsers, true);
+  assert.equal((await request("/api/settings/seerr", "PATCH", { autoImportPlexUsers: false })).data.autoImportPlexUsers, false);
   assert.deepEqual((await request("/api/settings/seerr/test", "POST", {})).data, { ok: true, version: "3.1", userCount: 1 });
   assert.equal(calls.at(-1)?.token, seerr.apiKey);
 
