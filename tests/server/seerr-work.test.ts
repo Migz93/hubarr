@@ -530,6 +530,7 @@ test("queued manual Seerr import reloads watchlist eligibility and reports only 
     await proceed.promise;
     return { id: 1, status: 5 };
   });
+  t.mock.method(SeerrIntegration.prototype, "getUsers", async () => []);
   const createRequest = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => {
     assert.fail("No requests should be created");
   });
@@ -563,6 +564,32 @@ test("queued manual Seerr import reloads watchlist eligibility and reports only 
     proceed.resolve();
     await active;
     await removedResult;
+
+    db.upsertWatchlistItem(bob.id, manualTitle);
+    started = Promise.withResolvers<void>();
+    proceed = Promise.withResolvers<void>();
+    active = blockQueue();
+    await started.promise;
+    const corrected = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
+    const correctedResult = assert.rejects(corrected, /media identity changed/i);
+    db.upsertWatchlistItem(bob.id, { ...manualTitle, guids: ["tmdb://20"] });
+    proceed.resolve();
+    await active;
+    await correctedResult;
+
+    // The same selection is preserved while a preliminary legacy mapping refresh waits.
+    db.upsertWatchlistItem(bob.id, manualTitle);
+    started = Promise.withResolvers<void>();
+    proceed = Promise.withResolvers<void>();
+    active = blockQueue();
+    await started.promise;
+    db.updateSeerrSettings({ mappingRefreshRequired: true });
+    const correctedDuringRefresh = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
+    const correctedRefreshResult = assert.rejects(correctedDuringRefresh, /media identity changed/i);
+    db.upsertWatchlistItem(bob.id, { ...manualTitle, guids: ["tmdb://21"] });
+    proceed.resolve();
+    await active;
+    await correctedRefreshResult;
 
     db.upsertWatchlistItem(bob.id, manualTitle);
     started = Promise.withResolvers<void>();

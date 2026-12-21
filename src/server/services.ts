@@ -80,7 +80,8 @@ type SeerrRequestSyncScope =
   | { mode: "all"; triggeredBy: "settings"; settingsRevision: string | null }
   | { mode: "user"; userId: number; triggeredBy: "user" }
   | { mode: "items"; userId: number; items: WatchlistItem[]; triggeredBy: "rss" }
-  | { mode: "item"; userId: number; plexItemId: string; triggeredBy: "manual"; settingsRevision: string | null; plexRevision: string | null }
+  | { mode: "item"; userId: number; plexItemId: string; mediaType: WatchlistItem["type"]; tmdbId: number;
+      triggeredBy: "manual"; settingsRevision: string | null; plexRevision: string | null }
   | { mode: "mappings"; triggeredBy: "manual"; settingsRevision: string | null; plexRevision: string | null };
 
 type SeerrRequestProcessingOptions = {
@@ -3329,6 +3330,9 @@ export class HubarrServices {
     if (scope.mode === "item") {
       const item = this.db.getWatchlistItems(user.id).find((entry) => entry.plexItemId === scope.plexItemId);
       if (!item) throw new Error("Watchlist item not found for this user.");
+      if (item.type !== scope.mediaType || extractTmdbId(item.guids ?? []) !== scope.tmdbId) {
+        throw new Error("Watchlist media identity changed before the queued manual request. Retry using the current item.");
+      }
       if (item.matchedRatingKey) throw new Error("This item is already available in Plex. No request submitted.");
       const link = this.db.getSeerrUserLink(user.id);
       if (!link?.effectiveSeerrUserId && link?.manualSeerrUserId != null) return [];
@@ -4031,24 +4035,6 @@ export class HubarrServices {
       throw new Error("Seerr integration is not configured.");
     }
 
-    if (seerrSettings.mappingRefreshRequired) {
-      // Reconcile a legacy or changed connection before any manual request.
-      // This queued scope only refreshes mappings, including when auto-request is off.
-      await this.enqueueSeerrRequestSync({ mode: "mappings", triggeredBy: "manual", settingsRevision: revision, plexRevision });
-      if (revision !== this.db.getSeerrSettingsRevision() || plexRevision !== this.db.getPlexSettingsRevision()) {
-        throw new Error("Integration connection changed during the queued manual request. Retry using the current connection.");
-      }
-      seerrSettings = this.getConfiguredSeerrSettings();
-      if (!seerrSettings || seerrSettings.mappingRefreshRequired) {
-        throw new Error("Seerr user mappings are being refreshed. Retry after the Seerr request sync finishes.");
-      }
-    }
-    const link = this.db.getSeerrUserLink(userId);
-    const canResolveMapping = link?.manualSeerrUserId == null;
-    if (!link?.effectiveSeerrUserId && !canResolveMapping) {
-      throw new Error("This user has no Seerr mapping. Set one in the Users page first.");
-    }
-
     const items = this.db.getWatchlistItems(userId);
     const item = items.find((i) => i.plexItemId === plexItemId);
     if (!item) {
@@ -4064,11 +4050,33 @@ export class HubarrServices {
       throw new Error("Cannot determine TMDB ID from this item's Plex metadata. No request submitted.");
     }
 
+    if (seerrSettings.mappingRefreshRequired) {
+      // Reconcile a legacy or changed connection before any manual request.
+      // This queued scope only refreshes mappings, including when auto-request is off.
+      await this.enqueueSeerrRequestSync({ mode: "mappings", triggeredBy: "manual", settingsRevision: revision, plexRevision });
+      if (revision !== this.db.getSeerrSettingsRevision() || plexRevision !== this.db.getPlexSettingsRevision()) {
+        throw new Error("Integration connection changed during the queued manual request. Retry using the current connection.");
+      }
+      seerrSettings = this.getConfiguredSeerrSettings();
+      if (!seerrSettings || seerrSettings.mappingRefreshRequired) {
+        throw new Error("Seerr user mappings are being refreshed. Retry after the Seerr request sync finishes.");
+      }
+      if (!this.isCurrentMissingSeerrItem(userId, item)) {
+        throw new Error("Watchlist media identity changed or the item is no longer missing. Retry using the current item.");
+      }
+    }
+    const link = this.db.getSeerrUserLink(userId);
+    const canResolveMapping = link?.manualSeerrUserId == null;
+    if (!link?.effectiveSeerrUserId && !canResolveMapping) {
+      throw new Error("This user has no Seerr mapping. Set one in the Users page first.");
+    }
+
     if (!link?.effectiveSeerrUserId) {
       // The same queued sync path handles user import and records the attempt
       // in History when the owner clicks Request or Retry for an unlinked user.
       const runId = await this.enqueueSeerrRequestSync({
-        mode: "item", userId, plexItemId, triggeredBy: "manual", settingsRevision: revision, plexRevision
+        mode: "item", userId, plexItemId, mediaType: item.type, tmdbId, triggeredBy: "manual",
+        settingsRevision: revision, plexRevision
       });
       if (!this.isSameRequestConnection(seerrSettings, plexRevision)) {
         throw new Error("Integration connection changed during the queued manual request. Check Seerr before retrying.");
