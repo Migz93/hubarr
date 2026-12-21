@@ -1705,3 +1705,42 @@ test("a stale automatic lookup does not erase a newer manual request after autom
     cleanup();
   }
 });
+
+test("a stale mapping lookup failure cannot overwrite a newer manual request", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: false, autoImportPlexUsers: true, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
+    t.mock.method(SeerrIntegration.prototype, "getUsers", async () => {
+      started.resolve();
+      await finish.promise;
+      throw new Error("Previous lookup failed");
+    });
+    const created = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => ({ id: 42 }));
+    const first = service.triggerManualSeerrRequest(user.id, "movie-1").catch((err: unknown) => err);
+    await started.promise;
+    db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
+    const second = await service.triggerManualSeerrRequest(user.id, "movie-1");
+    assert.equal(second.outcome, "created");
+    finish.resolve();
+    await first;
+    assert.equal(created.mock.callCount(), 1);
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "created");
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, 42);
+  } finally {
+    finish.resolve();
+    cleanup();
+  }
+});

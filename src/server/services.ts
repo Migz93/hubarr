@@ -3935,7 +3935,8 @@ export class HubarrServices {
             const resolution = await this.resolveSeerrMappingForRequest(friend, item, runId, seerr, plexRevision, options.manualRequest);
             if (resolution) {
               if (!connectionIsCurrent()) return;
-              if (this.getCurrentSeerrItem(friend.id, item)) {
+              if (statusOwnerCurrent() && this.getCurrentSeerrItem(friend.id, item) &&
+                  !this.db.getSeerrRequestState(friend.id, item.plexItemId)) {
                 if ("existing" in resolution) recordExisting(item, tmdbId, resolution.existing);
                 else recordMediaLookupFailure(item, tmdbId, resolution.mediaError);
               }
@@ -3958,6 +3959,15 @@ export class HubarrServices {
         const currentLink = this.db.getSeerrUserLink(friend.id);
         if ((!options.manualRequest && !(currentLink?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled)) ||
             (currentLink?.manualSeerrUserId != null && !currentLink.effectiveSeerrUserId)) return;
+
+        // A direct manual request can complete after the mapping lookup began.
+        // Do not replace its outcome with an earlier mapping error or skip.
+        if (currentLink?.effectiveSeerrUserId) mappingError = null;
+        if (this.db.getSeerrRequestState(friend.id, item.plexItemId)) {
+          mappingAttempted = false;
+          continue;
+        }
+        if (!currentLink?.effectiveSeerrUserId && !statusOwnerCurrent()) return;
 
         if (options.manualRequest && !currentLink?.effectiveSeerrUserId && !mappingError) {
           // The modal displays Retry for failed attempts. A missing account
