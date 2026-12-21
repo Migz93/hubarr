@@ -2252,3 +2252,32 @@ test("ambiguous owner metadata prevents automatic and manual Seerr requests or i
     cleanup();
   }
 });
+
+test("an available equivalent Plex alias prevents importing or requesting for an unmatched alias", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    const item = missingItem("movie-42", "Missing alias");
+    db.upsertWatchlistItem(user.id, item);
+    db.upsertWatchlistItem(user.id, { ...item, plexItemId: "available-42", matchedRatingKey: "123" });
+    const status = t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => assert.fail("Available title lookup"));
+    const imported = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => assert.fail("Unnecessary import"));
+    const created = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => assert.fail("Unnecessary request"));
+    await service.runSeerrRequestSync();
+    await assert.rejects(service.triggerManualSeerrRequest(user.id, item.plexItemId), /already available in Plex/);
+    assert.equal(status.mock.callCount(), 0);
+    assert.equal(imported.mock.callCount(), 0);
+    assert.equal(created.mock.callCount(), 0);
+  } finally {
+    cleanup();
+  }
+});

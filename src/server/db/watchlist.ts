@@ -394,6 +394,23 @@ export function getWatchlistItem(db: Database.Database, userId: number, plexItem
   return row ? rowToWatchlistItem(row) : null;
 }
 
+export function hasAvailableWatchlistAlias(db: Database.Database, userId: number, item: WatchlistItem): boolean {
+  const tmdbId = extractTmdbId(item.guids ?? []);
+  if (tmdbId === null) return false;
+  return Boolean(db.prepare(`
+    SELECT 1 FROM watchlist_cache w
+    JOIN json_each(CASE WHEN json_valid(w.raw_payload) THEN w.raw_payload ELSE '{}' END, '$.guids') g
+    WHERE w.user_id = ? AND w.type = ? AND w.matched_rating_key IS NOT NULL
+      AND g.type = 'text'
+      AND (lower(g.value) LIKE 'tmdb://%' OR instr(lower(g.value), 'themoviedb://') > 0)
+      AND CAST(CASE
+        WHEN lower(g.value) LIKE 'tmdb://%' THEN substr(g.value, length('tmdb://') + 1)
+        ELSE substr(g.value, instr(lower(g.value), 'themoviedb://') + length('themoviedb://'))
+      END AS INTEGER) = ?
+    LIMIT 1
+  `).get(userId, item.type, tmdbId));
+}
+
 export function hasConflictingWatchlistIdentity(db: Database.Database, item: WatchlistItem): boolean {
   // Use the (user_id, plex_item_id) index for each owner instead of scanning
   // the entire watchlist on every Seerr eligibility recheck.

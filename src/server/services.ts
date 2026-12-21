@@ -3604,7 +3604,7 @@ export class HubarrServices {
 
   private isCurrentMissingSeerrItem(userId: number, item: WatchlistItem): boolean {
     const current = this.getCurrentSeerrItem(userId, item);
-    return Boolean(current && !current.matchedRatingKey);
+    return Boolean(current && !current.matchedRatingKey && !this.db.hasAvailableWatchlistAlias(userId, current));
   }
 
   private async resolveSeerrMappingForRequest(
@@ -4140,7 +4140,7 @@ export class HubarrServices {
       throw new Error("Watchlist item not found for this user.");
     }
 
-    if (item.matchedRatingKey) {
+    if (item.matchedRatingKey || this.db.hasAvailableWatchlistAlias(userId, item)) {
       throw new Error("This item is already available in Plex. No request submitted.");
     }
     if (this.db.hasConflictingWatchlistIdentity(item)) {
