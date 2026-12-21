@@ -569,6 +569,7 @@ function EditModal({
   const [manualSeerrUserId, setManualSeerrUserId] = useState<number | null>(null);
   const [seerrMappingChanged, setSeerrMappingChanged] = useState(false);
   const [autoRequestEnabledOverride, setAutoRequestEnabledOverride] = useState<boolean | null>(null);
+  const [seerrAutoRequestChanged, setSeerrAutoRequestChanged] = useState(false);
   // Only PATCH Seerr fields on save when the link preload succeeded — prevents wiping existing
   // server-side mappings with local defaults if the fetch fails.
   const [seerrLinkLoaded, setSeerrLinkLoaded] = useState(false);
@@ -601,6 +602,7 @@ function EditModal({
         setManualSeerrUserId(link.manualSeerrUserId);
         setSeerrMappingChanged(false);
         setAutoRequestEnabledOverride(link.autoRequestEnabledOverride);
+        setSeerrAutoRequestChanged(false);
         setSeerrLinkLoaded(true);
         const result = await apiGet<{ users: SeerrUser[]; connectionId: string | null }>(
           "/api/settings/seerr/users?includeConnection=true"
@@ -642,10 +644,10 @@ function EditModal({
         collectionSortOrderOverride
       });
 
-      if (seerrEnabled && seerrLinkLoaded) {
+      if (seerrEnabled && seerrLinkLoaded && (seerrMappingChanged || seerrAutoRequestChanged)) {
         await apiPatch<SeerrUserLink>(`/api/users/${user.id}/seerr`, {
           ...(seerrMappingChanged && { manualSeerrUserId, connectionId: seerrLink?.connectionId ?? null }),
-          autoRequestEnabledOverride
+          ...(seerrAutoRequestChanged && { autoRequestEnabledOverride })
         });
       }
 
@@ -932,13 +934,19 @@ function EditModal({
                   <OverridableField
                     label="Automatic Requests"
                     isOverridden={autoRequestEnabledOverride !== null}
-                    onRestore={() => setAutoRequestEnabledOverride(null)}
+                    onRestore={() => {
+                      setAutoRequestEnabledOverride(null);
+                      setSeerrAutoRequestChanged(true);
+                    }}
                   >
                     <ToggleField
                       label="Automatic Seerr Requests"
                       hint="Enable to automatically request missing watchlist items via Seerr."
                       checked={effectiveAutoRequestEnabled}
-                      onChange={(value) => setAutoRequestEnabledOverride(value)}
+                      onChange={(value) => {
+                        setAutoRequestEnabledOverride(value);
+                        setSeerrAutoRequestChanged(true);
+                      }}
                     />
                   </OverridableField>
                 </>
