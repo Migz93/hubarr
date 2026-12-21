@@ -231,13 +231,15 @@ export function buildDashboard(db: Database.Database): DashboardResponse {
   const requestAliases = new Map<string, WatchlistRequestAlias>();
   const aliasKey = (userId: number, plexItemId: string) => JSON.stringify([userId, plexItemId]);
   for (const row of recentRows) {
-    requestAliases.set(aliasKey(row.userId, row.plexItemId), watchlistRequestAlias(row));
+    const requestAlias = watchlistRequestAlias(row);
+    requestAliases.set(aliasKey(row.userId, row.plexItemId), requestAlias);
     itemTypes.set(row.plexItemId, row.type as "movie" | "show");
     mergeRawPayloadGuids(itemGuids, row.plexItemId, row.rawPayload);
 
     const userEntry = {
       userId: row.userId,
       plexItemId: row.plexItemId,
+      tmdbId: requestAlias.tmdbId,
       displayName: row.userDisplayName,
       avatarUrl: row.userAvatarUrl,
       addedAt: row.addedAt
@@ -283,6 +285,7 @@ export function buildDashboard(db: Database.Database): DashboardResponse {
         requestAliases.get(aliasKey(user.userId, user.plexItemId))!
       );
       existingUser.plexItemId = preferred.plexItemId;
+      existingUser.tmdbId = preferred.tmdbId;
       if (user.addedAt > existingUser.addedAt) existingUser.addedAt = user.addedAt;
     }
 

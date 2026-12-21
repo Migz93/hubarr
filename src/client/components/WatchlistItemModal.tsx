@@ -188,7 +188,8 @@ export function WatchlistItemModal({
     let outcome: string;
     try {
       const result = await apiPost<{ outcome: string; error?: string }>("/api/watchlists/request", {
-        userId, plexItemId, connectionId: seerrSettings?.connectionId ?? null
+        userId, plexItemId, connectionId: seerrSettings?.connectionId ?? null,
+        mediaType: item.type, tmdbId: user.tmdbId
       });
       outcome = result.outcome;
       if (result.outcome === "failed") setRequestError(result.error ?? "Seerr request failed.");
@@ -407,7 +408,7 @@ export function WatchlistItemModal({
                     if (!hasGlobalTerminal && userState?.outcome === "skipped_unlinked_user" && userState.canResolveMapping) {
                       badgeOutcome = "__request__";
                     }
-                    if (!eligibleUserIds.includes(user.userId) && (badgeOutcome === "__request__" || badgeOutcome === "failed")) {
+                    if ((!eligibleUserIds.includes(user.userId) || user.tmdbId == null) && (badgeOutcome === "__request__" || badgeOutcome === "failed")) {
                       badgeOutcome = null;
                     }
                   }

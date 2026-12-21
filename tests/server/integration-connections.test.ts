@@ -202,6 +202,12 @@ test("integration routes return connection metadata and recover from unreadable 
   assert.deepEqual((await request(`${stateRoute}&includeEligibility=true&ownerItems=${selectedAlias}`)).data.states, []);
   assert.equal((await eligibility()).data.states[0].outcome, "skipped_missing_ids");
   db.upsertWatchlistItem(watchlistUser.id, { ...metadataItem, guids: ["tmdb://42"] });
+  const callsBeforeWrongTitle = calls.length;
+  const wrongTitle = await request("/api/watchlists/request", "POST", { userId: watchlistUser.id, plexItemId: metadataItem.plexItemId, mediaType: "movie", tmdbId: 41 });
+  assert.equal(wrongTitle.status, 409);
+  const wrongType = await request("/api/watchlists/request", "POST", { userId: watchlistUser.id, plexItemId: metadataItem.plexItemId, mediaType: "show", tmdbId: 42 });
+  assert.equal(wrongType.status, 409);
+  assert.equal(calls.length, callsBeforeWrongTitle);
   assert.deepEqual((await eligibility()).data.states, []);
   assert.ok((await eligibility()).data.eligibleUserIds.includes(watchlistUser.id));
 

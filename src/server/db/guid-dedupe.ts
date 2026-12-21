@@ -84,18 +84,18 @@ export function buildGuidMergePlan(
 export interface WatchlistRequestAlias {
   plexItemId: string;
   addedAt: string;
-  hasTmdbId: boolean;
+  tmdbId: number | null;
 }
 
 export function watchlistRequestAlias(row: { plexItemId: string; addedAt: string; rawPayload: string }): WatchlistRequestAlias {
-  let hasTmdbId = false;
+  let tmdbId: number | null = null;
   try {
     const payload = JSON.parse(row.rawPayload) as Partial<WatchlistItem>;
-    hasTmdbId = Array.isArray(payload.guids) && extractTmdbId(payload.guids.filter((guid) => typeof guid === "string")) !== null;
+    if (Array.isArray(payload.guids)) tmdbId = extractTmdbId(payload.guids.filter((guid) => typeof guid === "string"));
   } catch {
     // A malformed payload is not requestable.
   }
-  return { plexItemId: row.plexItemId, addedAt: row.addedAt, hasTmdbId };
+  return { plexItemId: row.plexItemId, addedAt: row.addedAt, tmdbId };
 }
 
 export function preferredWatchlistRequestAlias(
@@ -103,6 +103,6 @@ export function preferredWatchlistRequestAlias(
   candidate: WatchlistRequestAlias
 ): WatchlistRequestAlias {
   if (!current) return candidate;
-  if (current.hasTmdbId !== candidate.hasTmdbId) return candidate.hasTmdbId ? candidate : current;
+  if (Boolean(current.tmdbId) !== Boolean(candidate.tmdbId)) return candidate.tmdbId ? candidate : current;
   return candidate.addedAt > current.addedAt ? candidate : current;
 }

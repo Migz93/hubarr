@@ -165,9 +165,11 @@ test("getWatchlistGrouped counts merged duplicates once in user facets and total
     assert.equal(watchlist.facets.users[0]?.count, 1);
     assert.equal(watchlist.items[0]?.userCount, 1);
     assert.equal(watchlist.items[0]?.users[0]?.plexItemId, "movie-a");
+    assert.equal(watchlist.items[0]?.users[0]?.tmdbId, 42);
     assert.equal(watchlist.items[0]?.users[0]?.addedAt, "2026-04-12T10:05:00.000Z");
     const recent = db.buildDashboard().recentlyAdded[0];
     assert.equal(recent?.users[0]?.plexItemId, "movie-a");
+    assert.equal(recent?.users[0]?.tmdbId, 42);
     assert.equal(recent?.users[0]?.addedAt, "2026-04-12T10:05:00.000Z");
   } finally {
     cleanup();

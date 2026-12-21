@@ -551,6 +551,7 @@ export function getWatchlistGrouped(
       .map(([itemUserId, addedAt]) => ({
         userId: itemUserId,
         plexItemId: item.userItemIds.get(itemUserId)!.plexItemId,
+        tmdbId: item.userItemIds.get(itemUserId)!.tmdbId,
         displayName: userLookup.get(itemUserId)?.displayName ?? `User ${itemUserId}`,
         avatarUrl: userLookup.get(itemUserId)?.avatarUrl ?? null,
         addedAt
