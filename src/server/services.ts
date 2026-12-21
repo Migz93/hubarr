@@ -79,7 +79,8 @@ type SeerrRequestSyncScope =
   | { mode: "all"; triggeredBy: "manual" | "full" }
   | { mode: "all"; triggeredBy: "settings"; settingsRevision: string | null }
   | { mode: "user"; userId: number; triggeredBy: "user" }
-  | { mode: "items"; userId: number; items: WatchlistItem[]; triggeredBy: "rss" | "manual" };
+  | { mode: "items"; userId: number; items: WatchlistItem[]; triggeredBy: "rss" }
+  | { mode: "item"; userId: number; plexItemId: string; triggeredBy: "manual" };
 
 type SeerrRequestProcessingOptions = {
   requireAutoRequest: boolean;
@@ -3323,6 +3324,14 @@ export class HubarrServices {
       throw new Error("User not found.");
     }
 
+    if (scope.mode === "item") {
+      const item = this.db.getWatchlistItems(user.id).find((entry) => entry.plexItemId === scope.plexItemId);
+      if (!item) throw new Error("Watchlist item not found for this user.");
+      if (item.matchedRatingKey) throw new Error("This item is already available in Plex. No request submitted.");
+      if (!this.isSeerrRequestWorkEnabled(user.id)) return [];
+      return [{ user, items: [item] }];
+    }
+
     if (!this.isSeerrRequestWorkEnabled(user.id)) {
       return [];
     }
@@ -3353,13 +3362,16 @@ export class HubarrServices {
   }
 
   async runSeerrRequestSync(scope: SeerrRequestSyncScope = { mode: "all", triggeredBy: "manual" }): Promise<void> {
-    const previousRun = this.seerrRequestSyncQueue.catch(() => undefined);
-    const queuedRun = previousRun.then(() => this.runSeerrRequestSyncNow(scope));
-    this.seerrRequestSyncQueue = queuedRun.catch(() => undefined);
+    await this.enqueueSeerrRequestSync(scope);
+  }
+
+  private enqueueSeerrRequestSync(scope: SeerrRequestSyncScope): Promise<number> {
+    const queuedRun = this.seerrRequestSyncQueue.then(() => this.runSeerrRequestSyncNow(scope));
+    this.seerrRequestSyncQueue = queuedRun.then(() => undefined, () => undefined);
     return queuedRun;
   }
 
-  private async runSeerrRequestSyncNow(scope: SeerrRequestSyncScope): Promise<void> {
+  private async runSeerrRequestSyncNow(scope: SeerrRequestSyncScope): Promise<number> {
     const runId = this.db.createSyncRun("seerr", "Seerr request sync started.");
     const startedAt = Date.now();
     this.seerrRequestSyncActiveRuns++;
@@ -3381,7 +3393,7 @@ export class HubarrServices {
           mode: scope.mode,
           triggeredBy: scope.triggeredBy
         });
-        return;
+        return runId;
       }
 
       if (scope.triggeredBy === "settings") {
@@ -3403,7 +3415,7 @@ export class HubarrServices {
             lastRunAt: new Date().toISOString(),
             lastRunStatus: "success"
           });
-          return;
+          return runId;
         }
       }
 
@@ -3450,6 +3462,7 @@ export class HubarrServices {
         itemCount,
         durationMs: Date.now() - startedAt
       });
+      return runId;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.db.completeSyncRun(runId, "error", "Seerr request sync failed.", message);
@@ -3491,20 +3504,23 @@ export class HubarrServices {
     for (const user of users) {
       let plexId = this.db.getUserPlexNumericId(user.id);
       let match = SeerrIntegration.autoMatchUser(seerrUsers, user.username, plexId);
-      const existing = this.db.getSeerrUserLink(user.id);
       // Remember the independently verified Plex identity. Seerr's local user
       // IDs can change, while the Plex account ID is stable across imports.
-      if (!plexId && hasPlexIds && (!match || (existing?.autoMatchedSeerrUserId != null && match.id !== existing.autoMatchedSeerrUserId))) {
+      if (hasPlexIds && (!plexId || (match && match.plexId !== Number(plexId)))) {
         try {
           plex ??= this.getPlexIntegration();
-          plexId = await plex.resolveSeerrImportPlexId(user);
+          const resolvedId = await plex.findSeerrPlexAccountId(user);
+          if (plexId && resolvedId !== plexId) {
+            throw new Error("Current Plex username does not resolve to the verified account ID.");
+          }
+          plexId = resolvedId;
           match = SeerrIntegration.autoMatchUser(seerrUsers, user.username, plexId);
         } catch (err) {
           this.logger.debug("Could not resolve Plex account ID during Seerr user matching", {
             userId: user.id,
             error: err instanceof Error ? err.message : String(err)
           });
-          if (existing?.autoMatchedSeerrUserId != null && match?.id !== existing.autoMatchedSeerrUserId) match = null;
+          match = null;
         }
       }
 
@@ -3551,14 +3567,20 @@ export class HubarrServices {
     let imported = false;
     if (!canResolve()) return;
 
-    if (!match) {
-      plexId = await this.getPlexIntegration().resolveSeerrImportPlexId(friend);
+    const hasPlexIds = existingUsers.some((user) => user.plexId != null);
+    if (!match || (hasPlexIds && (!plexId || match.plexId !== Number(plexId)))) {
+      const resolvedId = await this.getPlexIntegration().findSeerrPlexAccountId(friend);
       if (!canResolve()) return;
+      if (plexId && resolvedId !== plexId) {
+        throw new Error("Current Plex username does not resolve to the verified account ID.");
+      }
+      plexId = resolvedId;
       // Persist the verified Plex identity before the remote write. A timed-out
       // import may have completed, so retries must still prefer the numeric ID.
-      this.db.upsertUserIdentifierAlias(friend.id, plexId);
-      match = existingUsers.find((user) => user.plexId === Number(plexId)) ?? null;
+      if (plexId) this.db.upsertUserIdentifierAlias(friend.id, plexId);
+      match = SeerrIntegration.autoMatchUser(existingUsers, friend.username, plexId);
       if (!match) {
+        if (!plexId) throw new Error("Could not resolve a Plex account ID with access to the configured server.");
         await seerr.importPlexUser(plexId);
 
         // Seerr can refresh or import an account without returning it in createdUsers.
@@ -3909,12 +3931,19 @@ export class HubarrServices {
     if (!link?.effectiveSeerrUserId) {
       // The same queued sync path handles user import and records the attempt
       // in History when the owner clicks Request or Retry for an unlinked user.
-      await this.runSeerrRequestSync({ mode: "items", userId, items: [item], triggeredBy: "manual" });
-      const state = this.db.getSeerrRequestState(userId, plexItemId);
-      if (!state?.outcome || state.outcome === "skipped_unlinked_user" || state.outcome === "skipped_missing_ids") {
-        throw new Error("This user could not be linked to Seerr. Check their automatic request settings and sync history.");
+      const runId = await this.enqueueSeerrRequestSync({ mode: "item", userId, plexItemId, triggeredBy: "manual" });
+      const attempt = this.db.getSyncRunWithItems(runId)?.items.find((entry) =>
+        entry.userId === userId && ["seerr.request.created", "seerr.request.existing", "seerr.request.failed"].includes(entry.action)
+      );
+      if (!attempt) {
+        throw new Error("No Seerr request was attempted. Check the user’s automatic request settings and sync history.");
       }
-      return { outcome: state.outcome, seerrRequestId: state.seerrRequestId, error: state.lastError ?? undefined };
+      const details = attempt.details as { outcome?: string; seerrRequestId?: number | null; error?: string };
+      return {
+        outcome: attempt.status === "error" ? "failed" : details.outcome ?? "failed",
+        seerrRequestId: details.seerrRequestId ?? null,
+        error: details.error
+      };
     }
 
     const requesterSeerrUserId = link.effectiveSeerrUserId;

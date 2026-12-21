@@ -256,7 +256,7 @@ export class SeerrIntegration {
   }
 
   async importPlexUser(plexId: string): Promise<void> {
-    if (!/^[1-9][0-9]*$/.test(plexId)) {
+    if (!/^[1-9][0-9]*$/.test(plexId) || !Number.isSafeInteger(Number(plexId))) {
       throw new Error("A valid Plex account ID is required for Seerr import.");
     }
     await this.post<unknown>("/user/import-from-plex", { plexIds: [plexId] });

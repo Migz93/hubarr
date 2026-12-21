@@ -1036,11 +1036,13 @@ export class PlexIntegration {
 
   private sharedAccountIdsForSeerr?: Promise<Array<{ id: string; username: string }>>;
 
-  async resolveSeerrImportPlexId(user: UserRecord): Promise<string> {
+  async findSeerrPlexAccountId(user: UserRecord): Promise<string | null> {
     const username = user.username.trim().toLowerCase();
     if (user.isSelf) {
       const account = await this.fetchSelfAccountData();
-      if (account.username.toLowerCase() === username && /^[1-9][0-9]*$/.test(account.plexUserId)) {
+      if (account.username.toLowerCase() === username &&
+          (account.plexUserId === user.plexUserId || account.plexUuid === user.plexUserId) &&
+          /^[1-9][0-9]*$/.test(account.plexUserId) && Number.isSafeInteger(Number(account.plexUserId))) {
         return account.plexUserId;
       }
       throw new Error("Could not verify the Plex account ID for the server owner.");
@@ -1048,8 +1050,17 @@ export class PlexIntegration {
     this.sharedAccountIdsForSeerr ??= this.fetchSharedServerAccounts();
     const matches = (await this.sharedAccountIdsForSeerr)
       .filter((account) => account.username.toLowerCase() === username);
-    if (matches.length !== 1 || !/^[1-9][0-9]*$/.test(matches[0].id)) {
+    if (matches.length === 0) return null;
+    if (matches.length !== 1 || !/^[1-9][0-9]*$/.test(matches[0].id) || !Number.isSafeInteger(Number(matches[0].id))) {
       throw new Error("Could not resolve a unique Plex account ID with access to the configured server.");
+    }
+    // Confirm the current username still belongs to the watchlist's Community
+    // account, even if it has been reassigned since Hubarr discovered the user.
+    const accountId = /^[0-9]+$/.test(user.plexUserId)
+      ? matches[0].id
+      : (await this.resolveCommunityUserByUsername(matches[0].username))?.id;
+    if (accountId !== user.plexUserId) {
+      throw new Error("Plex username no longer identifies the stored watchlist owner.");
     }
     return matches[0].id;
   }
