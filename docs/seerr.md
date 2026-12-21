@@ -169,7 +169,9 @@ or **Retry** button calls `POST /api/watchlists/request`, which invokes
 `checkAndRequest()` directly for linked users and updates the stored state for
 that user+item. Eligible unlinked users use the same queued mapping and
 optional import flow as the Seerr Request Sync job,
-including a History entry.
+including a History entry. Manual requests can verify an existing account even
+when automatic requests are disabled; new Plex account import still requires an
+effective automatic-request preference and the import setting.
 
 ---
 

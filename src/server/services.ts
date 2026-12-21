@@ -85,6 +85,7 @@ type SeerrRequestSyncScope =
 
 type SeerrRequestProcessingOptions = {
   requireAutoRequest: boolean;
+  manualRequest: boolean;
 };
 
 type SeerrRequestWorkItem = { user: UserRecord; items: WatchlistItem[] };
@@ -3329,7 +3330,8 @@ export class HubarrServices {
       const item = this.db.getWatchlistItems(user.id).find((entry) => entry.plexItemId === scope.plexItemId);
       if (!item) throw new Error("Watchlist item not found for this user.");
       if (item.matchedRatingKey) throw new Error("This item is already available in Plex. No request submitted.");
-      if (!this.isSeerrRequestWorkEnabled(user.id)) return [];
+      const link = this.db.getSeerrUserLink(user.id);
+      if (!link?.effectiveSeerrUserId && link?.manualSeerrUserId != null) return [];
       return [{ user, items: [item] }];
     }
 
@@ -3434,7 +3436,8 @@ export class HubarrServices {
 
       const rawWork = this.buildSeerrRequestWork(scope);
       const work = this.dedupeSeerrRequestWork(rawWork);
-      const requireAutoRequest = scope.mode !== "all";
+      const manualRequest = scope.mode === "item";
+      const requireAutoRequest = scope.mode !== "all" && !manualRequest;
       const itemCount = work.reduce((sum, entry) => sum + entry.items.length, 0);
       const rawItemCount = rawWork.reduce((sum, entry) => sum + entry.items.length, 0);
       let processedUsers = 0;
@@ -3454,7 +3457,7 @@ export class HubarrServices {
         // start of this run; never carry them over to a replacement instance.
         if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired ||
             this.db.getPlexSettingsRevision() !== plexRevision) break;
-        await this.processSeerrRequestsForUser(entry.user, entry.items, runId, { requireAutoRequest }, connection);
+        await this.processSeerrRequestsForUser(entry.user, entry.items, runId, { requireAutoRequest, manualRequest }, connection);
         processedUsers++;
         this.updateRunProgressSummary(runId, "seerr", processedUsers, work.length);
       }
@@ -3581,7 +3584,8 @@ export class HubarrServices {
     item: WatchlistItem,
     runId: number,
     seerr: SeerrIntegration,
-    plexRevision: string | null
+    plexRevision: string | null,
+    manualRequest: boolean
   ): Promise<void> {
     const settingsRevision = this.db.getSeerrSettingsRevision();
     const canResolve = () => {
@@ -3592,7 +3596,7 @@ export class HubarrServices {
         this.db.getPlexSettingsRevision() === plexRevision &&
         user?.username === friend.username && (user.enabled || this.db.getAppSettings().trackAllUsers) &&
         settings.enabled && !settings.mappingRefreshRequired && this.isCurrentMissingSeerrItem(friend.id, item) &&
-        (link?.autoRequestEnabledOverride ?? settings.autoRequestEnabled) &&
+        (manualRequest || (link?.autoRequestEnabledOverride ?? settings.autoRequestEnabled)) &&
         link?.manualSeerrUserId == null && !link?.effectiveSeerrUserId;
     };
 
@@ -3604,7 +3608,9 @@ export class HubarrServices {
     if (!canResolve()) return;
 
     const hasPlexIds = existingUsers.some((user) => user.plexId != null);
-    const autoImportEnabled = this.db.getSeerrSettings().autoImportPlexUsers;
+    const settings = this.db.getSeerrSettings();
+    const autoImportEnabled = settings.autoImportPlexUsers &&
+      (this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? settings.autoRequestEnabled);
     if (!match && !hasPlexIds && !autoImportEnabled) return;
     if (!match || (hasPlexIds && (!plexId || match.plexId !== Number(plexId)))) {
       const resolvedId = await this.getPlexIntegration().findSeerrPlexAccountId(friend);
@@ -3619,8 +3625,10 @@ export class HubarrServices {
       this.db.upsertUserIdentifierAlias(friend.id, plexId);
       match = SeerrIntegration.autoMatchUser(existingUsers, friend.username, plexId);
       if (!match) {
-        if (!autoImportEnabled) return;
-        if (!canResolve()) return;
+        if (!autoImportEnabled || !canResolve()) return;
+        const currentSettings = this.db.getSeerrSettings();
+        if (!currentSettings.autoImportPlexUsers ||
+            !(this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? currentSettings.autoRequestEnabled)) return;
         await seerr.importPlexUser(plexId);
 
         // Seerr can refresh or import an account without returning it in createdUsers.
@@ -3662,7 +3670,8 @@ export class HubarrServices {
   ): Promise<void> {
     const link = this.db.getSeerrUserLink(friend.id);
     const autoRequest = link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled;
-    const canResolveMapping = autoRequest && link?.manualSeerrUserId == null;
+    const requestEnabled = options.manualRequest || autoRequest;
+    const canResolveMapping = requestEnabled && link?.manualSeerrUserId == null;
     const settingsRevision = this.db.getSeerrSettingsRevision();
     const plexRevision = this.db.getPlexSettingsRevision();
     const seerr = new SeerrIntegration(
@@ -3821,7 +3830,7 @@ export class HubarrServices {
       // Item is requestable in Seerr — clear any stale cached state
       this.db.deleteSeerrRequestState(friend.id, item.plexItemId);
 
-      if (!autoRequest) continue;
+      if (!requestEnabled) continue;
 
       // Resolve the mapping only when we have a title that can be requested.
       if (!this.isCurrentMissingSeerrItem(friend.id, item)) continue;
@@ -3830,7 +3839,7 @@ export class HubarrServices {
         if (!mappingAttempted) {
           mappingAttempted = true;
           try {
-            await this.resolveSeerrMappingForRequest(friend, item, runId, seerr, plexRevision);
+            await this.resolveSeerrMappingForRequest(friend, item, runId, seerr, plexRevision, options.manualRequest);
           } catch (err) {
             const action = seerrSettings.autoImportPlexUsers ? "import" : "mapping";
             mappingError = `Seerr user ${action} failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -3843,7 +3852,7 @@ export class HubarrServices {
         }
         if (this.db.getSeerrSettingsRevision() !== settingsRevision || this.db.getPlexSettingsRevision() !== plexRevision) return;
         const currentLink = this.db.getSeerrUserLink(friend.id);
-        if (!(currentLink?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled) ||
+        if ((!options.manualRequest && !(currentLink?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled)) ||
             (currentLink?.mappingStatus === "manual" && !currentLink.effectiveSeerrUserId)) return;
 
         if (mappingError) {
@@ -3890,7 +3899,8 @@ export class HubarrServices {
       const currentLink = this.db.getSeerrUserLink(friend.id);
       const currentUser = this.db.getUser(friend.id);
       if (this.db.getSeerrSettingsRevision() !== settingsRevision || this.db.getSeerrSettings().mappingRefreshRequired ||
-          this.db.getPlexSettingsRevision() !== plexRevision || !currentLink?.autoRequestEnabled || currentLink.effectiveSeerrUserId !== requesterSeerrUserId ||
+          this.db.getPlexSettingsRevision() !== plexRevision || !currentLink ||
+          (!options.manualRequest && !currentLink.autoRequestEnabled) || currentLink.effectiveSeerrUserId !== requesterSeerrUserId ||
           currentUser?.username !== friend.username || (!currentUser.enabled && !this.db.getAppSettings().trackAllUsers)) {
         return;
       }
@@ -3977,8 +3987,7 @@ export class HubarrServices {
       }
     }
     const link = this.db.getSeerrUserLink(userId);
-    const canResolveMapping = link?.manualSeerrUserId == null &&
-      (link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled);
+    const canResolveMapping = link?.manualSeerrUserId == null;
     if (!link?.effectiveSeerrUserId && !canResolveMapping) {
       throw new Error("This user has no Seerr mapping. Set one in the Users page first.");
     }
