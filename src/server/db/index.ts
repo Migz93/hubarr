@@ -479,6 +479,7 @@ export class HubarrDatabase {
   getSeerrSettingsView() {
     const settings = this.getSeerrSettings();
     return {
+      connectionId: settings.mappingRefreshId ?? null,
       enabled: settings.enabled,
       baseUrl: parseConnectionUrl(settings.baseUrl) ? settings.baseUrl : "",
       autoRequestEnabled: settings.autoRequestEnabled,

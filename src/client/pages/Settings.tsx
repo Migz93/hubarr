@@ -1110,7 +1110,7 @@ function SeerrTab({
     setError(null);
     setSuccess(false);
     try {
-      const patch: Record<string, unknown> = {};
+      const patch: Record<string, unknown> = { connectionId: settings.seerr.connectionId };
       // Submit only explicit changes so another tab cannot restore stale
       // preferences or accidentally re-enable account imports.
       for (const key of ["enabled", "baseUrl", "autoRequestEnabled", "autoImportPlexUsers", "useServiceAccount"] as const) {
@@ -1134,7 +1134,7 @@ function SeerrTab({
     setTesting(true);
     setTestResult(null);
     try {
-      const payload: Record<string, string> = { baseUrl: form.baseUrl };
+      const payload: Record<string, string | null> = { baseUrl: form.baseUrl, connectionId: settings.seerr.connectionId };
       if (form.apiKey) payload["apiKey"] = form.apiKey;
       const result = await apiPost<{ ok: boolean; version?: string; userCount?: number; error?: string }>(
         "/api/settings/seerr/test",

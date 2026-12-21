@@ -1597,6 +1597,10 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     const body = req.body as SeerrSettingsPatch;
     const current = db.getSeerrSettings();
     const revision = db.getSeerrSettingsRevision();
+    if ("connectionId" in body && body.connectionId !== (current.mappingRefreshId ?? null)) {
+      res.status(409).json({ error: "Seerr connection changed. Reload Settings and try again." });
+      return;
+    }
     const serviceAccountAvatarUrl = "https://raw.githubusercontent.com/Migz93/hubarr/refs/heads/main/public/logo.png";
 
     const patch: Parameters<typeof db.updateSeerrSettings>[0] = {};
@@ -1677,13 +1681,17 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
 
   /** Test Seerr connectivity with provided or stored credentials */
   app.post("/api/settings/seerr/test", requireAuth, work.handler(async (req, res) => {
-    const body = req.body as { baseUrl?: unknown; apiKey?: unknown };
+    const body = req.body as { baseUrl?: unknown; apiKey?: unknown; connectionId?: unknown };
     if ((body.baseUrl !== undefined && typeof body.baseUrl !== "string") ||
         (body.apiKey !== undefined && typeof body.apiKey !== "string")) {
       res.status(400).json({ error: "Base URL and API key must be strings." });
       return;
     }
     const stored = db.getSeerrSettings();
+    if ("connectionId" in body && body.connectionId !== (stored.mappingRefreshId ?? null)) {
+      res.status(409).json({ error: "Seerr connection changed. Reload Settings and try again." });
+      return;
+    }
     const baseUrl = (body.baseUrl ?? stored.baseUrl).trim();
     if (!baseUrl) {
       res.status(400).json({ error: "Base URL is required." });

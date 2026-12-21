@@ -144,6 +144,13 @@ test("integration routes return connection metadata and recover from unreadable 
   assert.equal(savedSeerr.data.enabled, true);
   assert.equal(savedSeerr.data.apiKeyConfigured, true);
   assert.equal(savedSeerr.data.autoImportPlexUsers, false);
+  const sameBaseConnectionId = savedSeerr.data.connectionId;
+  db.updateSeerrSettings({ mappingRefreshRequired: true });
+  const beforeStaleKey = calls.length;
+  const staleKey = { apiKey: "stale-fixture-key", connectionId: sameBaseConnectionId };
+  assert.equal((await request("/api/settings/seerr", "PATCH", staleKey)).status, 409);
+  assert.equal((await request("/api/settings/seerr/test", "POST", { ...staleKey, baseUrl: seerr.baseUrl })).status, 409);
+  assert.equal(calls.length, beforeStaleKey);
   const importEnabled = await request("/api/settings/seerr", "PATCH", { autoImportPlexUsers: true });
   assert.equal(importEnabled.status, 200);
   assert.equal(importEnabled.data.autoImportPlexUsers, true);

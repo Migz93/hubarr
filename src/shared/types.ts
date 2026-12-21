@@ -492,6 +492,7 @@ export interface SeerrRequestStateDetails {
 
 /** Seerr settings sent to the client (API key never exposed). */
 export interface SeerrSettingsView {
+  connectionId: string | null;
   enabled: boolean;
   baseUrl: string;
   apiKeyConfigured: boolean;
@@ -503,6 +504,7 @@ export interface SeerrSettingsView {
 
 /** Payload accepted by PATCH /api/settings/seerr */
 export interface SeerrSettingsPatch {
+  connectionId?: string | null;
   enabled?: boolean;
   baseUrl?: string;
   apiKey?: string;
