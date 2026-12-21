@@ -189,7 +189,7 @@ test("automatic Seerr import targets a single Plex account and respects mappings
   const { db, cleanup } = createTestDatabase();
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
-  const seerrUsers = [
+  const seerrUsers: Array<{ id: number; plexUsername: string | null; plexId: number | null; username?: string }> = [
     { id: 501, plexUsername: "previous-username", plexId: 12 },
     { id: 502, plexUsername: "manual-account", plexId: 42 }
   ];
@@ -284,6 +284,7 @@ test("automatic Seerr import targets a single Plex account and respects mappings
     assert.equal(db.getSeerrUserLink(userId("manual"))?.manualSeerrUserId, 502);
     assert.equal(db.getSeerrUserLink(userId("unlinked"))?.manualSeerrUserId, -1);
     assert.equal(db.getSeerrUserLink(userId("retry")), null);
+    assert.equal(db.getUserPlexNumericId(userId("retry")), "13");
     assert.equal(db.getSeerrRequestState(userId("alice"), "old-item"), null);
     assert.match(db.getSeerrRequestState(userId("alice"), "movie-90")?.lastError ?? "", /HTTP 500/);
     assert.match(db.getSeerrRequestState(userId("retry"), "movie-6")?.lastError ?? "", /Seerr user import failed.*HTTP 500/);
@@ -305,12 +306,18 @@ test("automatic Seerr import targets a single Plex account and respects mappings
     // Saving another setting on the same connection must retain the account
     // linked by numeric ID, even when automatic importing is disabled.
     db.updateSeerrSettings({ autoImportPlexUsers: false });
+    assert.equal(db.getUserPlexNumericId(userId("existing")), "12");
+    // A local username collision during a Plex outage cannot replace the
+    // account which Hubarr previously verified by numeric ID.
+    seerrUsers.push({ id: 506, plexUsername: null, plexId: null, username: "existing" });
+    plexLookupAvailable = false;
     await service.runSeerrRequestSync({
       mode: "all",
       triggeredBy: "settings",
       settingsRevision: db.getSeerrSettingsRevision()
     });
     assert.equal(db.getSeerrUserLink(userId("existing"))?.effectiveSeerrUserId, 501);
+    seerrUsers.pop();
     // A later Seerr connection can reuse the same record ID for another Plex account.
     // With no matching username or Plex ID, it must never retain the old link.
     seerrUsers[0] = { id: 501, plexUsername: "unrelated", plexId: 900 };

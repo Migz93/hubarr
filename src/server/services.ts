@@ -3489,26 +3489,28 @@ export class HubarrServices {
     let plex: PlexIntegration | undefined;
 
     for (const user of users) {
-      let match = SeerrIntegration.autoMatchUser(seerrUsers, user.username);
+      let plexId = this.db.getUserPlexNumericId(user.id);
+      let match = SeerrIntegration.autoMatchUser(seerrUsers, user.username, plexId);
       const existing = this.db.getSeerrUserLink(user.id);
-      // An import can link an account by numeric ID even if Seerr's username
-      // is stale. Revalidate against the current Plex and Seerr identities;
-      // a previous Seerr user ID by itself is not proof of identity.
-      if (hasPlexIds && (!match || (existing?.autoMatchedSeerrUserId != null && match.id !== existing.autoMatchedSeerrUserId))) {
+      // Remember the independently verified Plex identity. Seerr's local user
+      // IDs can change, while the Plex account ID is stable across imports.
+      if (!plexId && hasPlexIds && (!match || (existing?.autoMatchedSeerrUserId != null && match.id !== existing.autoMatchedSeerrUserId))) {
         try {
           plex ??= this.getPlexIntegration();
-          const plexId = await plex.resolveSeerrImportPlexId(user);
-          match = seerrUsers.find((entry) => entry.plexId === Number(plexId)) ?? match;
+          plexId = await plex.resolveSeerrImportPlexId(user);
+          match = SeerrIntegration.autoMatchUser(seerrUsers, user.username, plexId);
         } catch (err) {
           this.logger.debug("Could not resolve Plex account ID during Seerr user matching", {
             userId: user.id,
             error: err instanceof Error ? err.message : String(err)
           });
+          if (existing?.autoMatchedSeerrUserId != null && match?.id !== existing.autoMatchedSeerrUserId) match = null;
         }
       }
 
       if (this.db.getSeerrSettingsRevision() !== revision) return;
       if (this.db.getUser(user.id)?.username !== user.username) continue;
+      if (plexId) this.db.upsertUserIdentifierAlias(user.id, plexId);
       // Only update auto-match; preserve manual and per-user request preferences,
       // including edits made while revalidating a Plex account.
       this.db.upsertSeerrUserLink({
@@ -3544,13 +3546,17 @@ export class HubarrServices {
 
     if (!canResolve()) return;
     const existingUsers = await seerr.getUsers();
-    let match = SeerrIntegration.autoMatchUser(existingUsers, friend.username);
+    let plexId = this.db.getUserPlexNumericId(friend.id);
+    let match = SeerrIntegration.autoMatchUser(existingUsers, friend.username, plexId);
     let imported = false;
     if (!canResolve()) return;
 
     if (!match) {
-      const plexId = await this.getPlexIntegration().resolveSeerrImportPlexId(friend);
+      plexId = await this.getPlexIntegration().resolveSeerrImportPlexId(friend);
       if (!canResolve()) return;
+      // Persist the verified Plex identity before the remote write. A timed-out
+      // import may have completed, so retries must still prefer the numeric ID.
+      this.db.upsertUserIdentifierAlias(friend.id, plexId);
       match = existingUsers.find((user) => user.plexId === Number(plexId)) ?? null;
       if (!match) {
         await seerr.importPlexUser(plexId);

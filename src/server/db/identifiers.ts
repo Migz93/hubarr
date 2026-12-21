@@ -40,6 +40,15 @@ export function upsertUserIdentifierAlias(
   `).run(userId, identifierType ?? inferUserIdentifierType(normalizedValue), normalizedValue);
 }
 
+export function getUserPlexNumericId(db: Database.Database, userId: number): string | null {
+  const aliases = db.prepare(`
+    SELECT identifier_value AS id
+    FROM user_identifier_aliases
+    WHERE user_id = ? AND identifier_type = 'plex_numeric'
+  `).all(userId) as Array<{ id: string }>;
+  return aliases.length === 1 ? aliases[0].id : null;
+}
+
 export function upsertMediaItemIdentifiers(
   db: Database.Database,
   item: Pick<WatchlistItem, "plexItemId" | "type" | "guids" | "discoverKey">

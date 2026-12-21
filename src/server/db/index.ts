@@ -232,6 +232,10 @@ export class HubarrDatabase {
     identifiersRepo.upsertUserIdentifierAlias(this.db, userId, identifierValue);
   }
 
+  getUserPlexNumericId(userId: number): string | null {
+    return identifiersRepo.getUserPlexNumericId(this.db, userId);
+  }
+
   // -------------------------------------------------------------------------
   // Watchlist
   // -------------------------------------------------------------------------

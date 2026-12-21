@@ -228,20 +228,28 @@ export class SeerrIntegration {
   }
 
   /**
-   * Find a Seerr user by exact plexUsername match (case-insensitive),
-   * then by exact local username match.
+   * Prefer a verified Plex account ID, then an exact Plex username or
+   * local username match (case-insensitive).
    */
-  static autoMatchUser(seerrUsers: SeerrUser[], plexUsername: string): SeerrUser | null {
+  static autoMatchUser(seerrUsers: SeerrUser[], plexUsername: string, plexId?: string | null): SeerrUser | null {
     const normalized = plexUsername.trim().toLowerCase();
+    const numericId = plexId ? Number(plexId) : null;
+    if (numericId !== null) {
+      const byId = seerrUsers.find((user) => user.plexId === numericId);
+      if (byId) return byId;
+    }
+
+    // Do not match a different Plex account merely because its username matches.
+    const matchingUsers = numericId === null ? seerrUsers : seerrUsers.filter((user) => user.plexId == null);
 
     // Priority 1: plexUsername exact match
-    const byPlexUsername = seerrUsers.find(
+    const byPlexUsername = matchingUsers.find(
       (u) => u.plexUsername?.trim().toLowerCase() === normalized
     );
     if (byPlexUsername) return byPlexUsername;
 
     // Priority 2: local username exact match
-    const byUsername = seerrUsers.find(
+    const byUsername = matchingUsers.find(
       (u) => u.username?.trim().toLowerCase() === normalized
     );
     return byUsername ?? null;
