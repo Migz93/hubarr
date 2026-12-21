@@ -193,7 +193,8 @@ test("Seerr local usernames cannot override a conflicting Plex identity", () => 
   assert.equal(SeerrIntegration.autoMatchUser([conflicting], "alice"), null);
   assert.equal(SeerrIntegration.autoMatchUser([conflicting], "alice", "11"), null);
   assert.equal(SeerrIntegration.autoMatchUser([{ ...local, plexId: 12 }], "alice"), null);
-  assert.equal(SeerrIntegration.autoMatchUser([conflicting, local], "alice")?.id, 502);
+  assert.equal(SeerrIntegration.autoMatchUser([conflicting, local], "alice"), null);
+  assert.equal(SeerrIntegration.autoMatchUser([local], "alice", "11"), null);
   assert.equal(SeerrIntegration.autoMatchUser([conflicting], "bob")?.id, 501);
 });
 
@@ -1905,7 +1906,9 @@ test("a grouped title requests against the selected owner's Plex watchlist ident
     const owner = grouped.users.find((user) => user.userId === bob.id);
     assert.ok(owner);
     assert.equal(owner.plexItemId, "alternate-42");
-    const remoteUsers: Awaited<ReturnType<SeerrIntegration["getUsers"]>> = [];
+    const remoteUsers: Awaited<ReturnType<SeerrIntegration["getUsers"]>> = [
+      { id: 500, plexUsername: null, plexId: null, username: "bob", displayName: null, email: "" }
+    ];
     t.mock.method(SeerrIntegration.prototype, "getUsers", async () => remoteUsers);
     t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
     t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => "12");
@@ -2135,6 +2138,41 @@ test("manual-only successful unattributed retry clears an obsolete failure", asy
     assert.equal(result.seerrRequestId, null);
     assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
   } finally {
+    cleanup();
+  }
+});
+
+test("upgrading the mapping policy refreshes legacy local-only automatic mappings", async (t) => {
+  const { db, dataDir, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const raw = new Database(path.join(dataDir, "hubarr.db"));
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: false, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    raw.prepare("UPDATE settings SET value = json_remove(value, '$.mappingPolicyVersion') WHERE key = 'seerr'").run();
+    db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
+    db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
+    t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
+      { id: 501, plexUsername: null, plexId: null, username: "alice", displayName: null, email: "" }
+    ]);
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
+    const created = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => assert.fail("Local username must not receive request"));
+    assert.equal(db.getSeerrSettings().mappingRefreshRequired, true);
+    const revision = db.getSeerrSettingsRevision();
+    await service.runSeerrRequestSync();
+    assert.equal(db.getSeerrSettingsRevision(), revision);
+    assert.equal(db.getSeerrSettings().mappingRefreshRequired, false);
+    assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, null);
+    assert.equal(created.mock.callCount(), 0);
+  } finally {
+    raw.close();
     cleanup();
   }
 });

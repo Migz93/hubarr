@@ -248,8 +248,8 @@ export class SeerrIntegration {
   }
 
   /**
-   * Prefer a verified Plex account ID, then an exact Plex username or
-   * local username match (case-insensitive).
+   * Prefer a verified Plex account ID, then an exact Plex username.
+   * Local-only Seerr accounts require an explicit manual mapping.
    */
   static autoMatchUser(seerrUsers: SeerrUser[], plexUsername: string, plexId?: string | null): SeerrUser | null {
     const normalized = plexUsername.trim().toLowerCase();
@@ -265,17 +265,9 @@ export class SeerrIntegration {
     // Do not match a different Plex account merely because its username matches.
     const matchingUsers = numericId === null ? eligibleUsers : eligibleUsers.filter((user) => user.plexId == null);
 
-    // Priority 1: plexUsername exact match
-    const byPlexUsername = matchingUsers.find(
-      (u) => u.plexUsername?.trim().toLowerCase() === normalized
-    );
-    if (byPlexUsername) return byPlexUsername;
-
-    // Priority 2: local username exact match for accounts without a conflicting Plex identity.
-    const byUsername = matchingUsers.find(
-      (u) => !u.plexUsername?.trim() && u.plexId == null && u.username?.trim().toLowerCase() === normalized
-    );
-    return byUsername ?? null;
+    // A local username is not proof that a Seerr account belongs to the
+    // watchlist's Plex user.
+    return matchingUsers.find((user) => user.plexUsername?.trim().toLowerCase() === normalized) ?? null;
   }
 
   async importPlexUser(plexId: string): Promise<void> {

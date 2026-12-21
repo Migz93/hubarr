@@ -310,10 +310,13 @@ export interface SeerrStoredSettings {
   autoRequestEnabled: boolean;
   autoImportPlexUsers: boolean;
   mappingRefreshRequired?: boolean;
+  mappingPolicyVersion?: number;
   mappingRefreshId?: string;
   useServiceAccount: boolean;
   serviceAccountSeerrUserId: number | null;
 }
+
+const SEERR_MAPPING_POLICY_VERSION = 1;
 
 const defaultSeerrSettings: SeerrStoredSettings = {
   enabled: false,
@@ -331,7 +334,9 @@ const defaultSeerrSettings: SeerrStoredSettings = {
 export type SeerrConfiguration = Omit<SeerrStoredSettings, "apiKey">;
 
 function readStoredSeerrSettings(db: Database.Database): SeerrStoredSettings {
-  return { ...defaultSeerrSettings, ...getSetting<SeerrStoredSettings>(db, "seerr") };
+  const settings = { ...defaultSeerrSettings, ...getSetting<SeerrStoredSettings>(db, "seerr") };
+  if (settings.mappingPolicyVersion !== SEERR_MAPPING_POLICY_VERSION) settings.mappingRefreshRequired = true;
+  return settings;
 }
 
 export function getSeerrSettings(db: Database.Database): SeerrConfiguration {
@@ -345,7 +350,7 @@ export function getSeerrSettingsRevision(db: Database.Database): string | null {
   // Clearing the internal mapping prerequisite is not an owner settings edit.
   // Include defaulted fields so persisting legacy defaults is also transparent.
   return JSON.stringify(Object.entries({ ...defaultSeerrSettings, ...stored })
-    .filter(([key]) => key !== "mappingRefreshRequired")
+    .filter(([key]) => key !== "mappingRefreshRequired" && key !== "mappingPolicyVersion")
     .sort(([left], [right]) => left.localeCompare(right)));
 }
 
@@ -363,11 +368,12 @@ export function credentialConfigured(read: () => string): boolean {
 }
 
 export function saveSeerrSettings(db: Database.Database, settings: SeerrStoredSettings): void {
-  setSetting(db, "seerr", { ...settings, apiKey: encryptCredential(db, "seerr.apiKey", "global", settings.apiKey) });
+  setSetting(db, "seerr", { ...settings, mappingPolicyVersion: SEERR_MAPPING_POLICY_VERSION, apiKey: encryptCredential(db, "seerr.apiKey", "global", settings.apiKey) });
 }
 
 export function updateSeerrSettings(db: Database.Database, patch: Partial<SeerrStoredSettings>): void {
   const next = { ...readStoredSeerrSettings(db), ...patch };
+  if (patch.mappingRefreshRequired === false) next.mappingPolicyVersion = SEERR_MAPPING_POLICY_VERSION;
   if (patch.mappingRefreshRequired) {
     // An enable or connection change creates a new mapping generation even
     // when the URL and credentials happen to be identical to an earlier setup.

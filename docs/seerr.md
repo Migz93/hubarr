@@ -64,7 +64,8 @@ Each Hubarr user can be linked to a Seerr user. The link is stored in
 
 1. Verified numeric Plex account ID, when known
 2. Exact `plexUsername` match (case-insensitive)
-3. Exact local `username` match (case-insensitive), only for accounts without a Plex identity
+
+Local-only Seerr accounts require an explicit manual mapping, even if their local username matches a Plex username. Existing automatic mappings are refreshed once after upgrade under this rule.
 
 Hubarr resolves and remembers the numeric Plex ID when Seerr exposes Plex IDs.
 If Hubarr cannot verify the Plex account, it leaves the automatic mapping
@@ -74,7 +75,7 @@ The dedicated Hubarr service account is excluded from automatic requester
 matching. Explicit manual mappings are preserved.
 
 No fuzzy matching. If more than one Seerr user has the same matching
-`plexUsername` or `username`, the first exact match returned by Seerr is used.
+`plexUsername`, the first exact match returned by Seerr is used.
 
 ### Manual override
 
