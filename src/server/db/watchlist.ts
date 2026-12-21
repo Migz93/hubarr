@@ -404,17 +404,18 @@ export function getWatchlistItem(db: Database.Database, userId: number, plexItem
 }
 
 export function hasAvailableWatchlistAlias(
-  db: Database.Database, userId: number, item: WatchlistItem, availability: Map<string, Set<string>>
+  db: Database.Database, userId: number, item: WatchlistItem, availability: Map<string, Set<string>>, manualRequest: boolean
 ): boolean {
   const tmdbId = extractTmdbId(item.guids ?? []);
   if (tmdbId === null) return false;
   // Use the same owner scope as the grouped watchlist. An explicit action
   // for a disabled owner uses that owner's own watchlist.
   const user = db.prepare("SELECT enabled FROM users WHERE id = ?").get(userId) as { enabled: number } | undefined;
-  const scope = `${user?.enabled ? "enabled" : userId}:${item.type}`;
+  const allTracked = !user?.enabled && !manualRequest && getAppSettings(db).trackAllUsers;
+  const scope = `${allTracked ? "tracked" : user?.enabled ? "enabled" : userId}:${item.type}`;
   let available = availability.get(scope);
   if (!available) {
-    const { sql, params } = buildWhereClause({ allowSelectedDisabledOnly: !user?.enabled, userId });
+    const { sql, params } = allTracked ? { sql: "1 = 1", params: [] } : buildWhereClause({ allowSelectedDisabledOnly: !user?.enabled, userId });
     const rows = loadWatchlistItemSummaries(db, `${sql} AND w.type = ?`, [...params, item.type]);
     available = new Set(buildMergedWatchlistGroups(rows).filter((group) => group.plexAvailable)
       .flatMap((group) => Array.from(group.memberItemIds)));

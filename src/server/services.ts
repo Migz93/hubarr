@@ -3366,11 +3366,11 @@ export class HubarrServices {
     }].filter((entry) => entry.items.length > 0);
   }
 
-  private dedupeSeerrRequestWork(work: SeerrRequestWorkItem[]): SeerrRequestWorkItem[] {
+  private dedupeSeerrRequestWork(work: SeerrRequestWorkItem[], manualRequest: boolean): SeerrRequestWorkItem[] {
     return work.map((entry) => {
       const byItem = new Map<string, WatchlistItem>();
       for (const item of entry.items) {
-        if (!this.isCurrentMissingSeerrItem(entry.user.id, item)) continue;
+        if (!this.isCurrentMissingSeerrItem(entry.user.id, item, manualRequest)) continue;
         const tmdbId = extractTmdbId(item.guids ?? []);
         const key = tmdbId !== null ? `tmdb:${item.type}:${tmdbId}` : `plex:${item.plexItemId}`;
         if (!byItem.has(key)) {
@@ -3460,8 +3460,8 @@ export class HubarrServices {
       }
 
       const rawWork = this.buildSeerrRequestWork(scope);
-      const work = this.dedupeSeerrRequestWork(rawWork);
       const manualRequest = scope.mode === "item";
+      const work = this.dedupeSeerrRequestWork(rawWork, manualRequest);
       const requireAutoRequest = scope.mode !== "all" && !manualRequest;
       const itemCount = work.reduce((sum, entry) => sum + entry.items.length, 0);
       const rawItemCount = rawWork.reduce((sum, entry) => sum + entry.items.length, 0);
@@ -3611,9 +3611,9 @@ export class HubarrServices {
       !this.db.hasConflictingWatchlistIdentity(current) ? current : null;
   }
 
-  private isCurrentMissingSeerrItem(userId: number, item: WatchlistItem): boolean {
+  private isCurrentMissingSeerrItem(userId: number, item: WatchlistItem, manualRequest: boolean): boolean {
     const current = this.getCurrentSeerrItem(userId, item);
-    return Boolean(current && !current.matchedRatingKey && !this.db.hasAvailableWatchlistAlias(userId, current));
+    return Boolean(current && !current.matchedRatingKey && !this.db.hasAvailableWatchlistAlias(userId, current, manualRequest));
   }
 
   private async resolveSeerrMappingForRequest(
@@ -3632,7 +3632,7 @@ export class HubarrServices {
       return this.db.getSeerrSettingsRevision() === settingsRevision &&
         this.db.getPlexSettingsRevision() === plexRevision &&
         user?.username === friend.username && (user.enabled || this.db.getAppSettings().trackAllUsers) &&
-        settings.enabled && !settings.mappingRefreshRequired && this.isCurrentMissingSeerrItem(friend.id, item) &&
+        settings.enabled && !settings.mappingRefreshRequired && this.isCurrentMissingSeerrItem(friend.id, item, manualRequest) &&
         (manualRequest || (link?.autoRequestEnabledOverride ?? settings.autoRequestEnabled)) &&
         link?.manualSeerrUserId == null && !link?.effectiveSeerrUserId;
     };
@@ -3876,7 +3876,7 @@ export class HubarrServices {
       const tmdbId = extractTmdbId(item.guids ?? []);
 
       if (!tmdbId) {
-        if (!this.isCurrentMissingSeerrItem(friend.id, item)) continue;
+        if (!this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest)) continue;
         const previous = this.db.getSeerrRequestState(friend.id, item.plexItemId);
         if (previous && ["created", "already_requested", "already_available", "added_directly"].includes(previous.outcome ?? "")) continue;
         if (autoRequest && statusOwnerCurrent()) {
@@ -3950,7 +3950,7 @@ export class HubarrServices {
       if (!requestEnabled) continue;
 
       // Resolve the mapping only when we have a title that can be requested.
-      if (!this.isCurrentMissingSeerrItem(friend.id, item)) continue;
+      if (!this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest)) continue;
       if (!requesterSeerrUserId) {
         if (!connectionIsCurrent()) return;
         if (!mappingAttempted) {
@@ -3975,7 +3975,7 @@ export class HubarrServices {
             this.logger.warn("Seerr user mapping failed", { userId: friend.id, error: mappingError });
           }
         }
-        if (!this.isCurrentMissingSeerrItem(friend.id, item)) {
+        if (!this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest)) {
           if (!mappingError && !this.db.getSeerrUserLink(friend.id)?.effectiveSeerrUserId) mappingAttempted = false;
           continue;
         }
@@ -4044,10 +4044,10 @@ export class HubarrServices {
           (options.manualRequest || currentLink.autoRequestEnabled) && currentUser?.username === friend.username &&
           (currentUser.enabled || this.db.getAppSettings().trackAllUsers);
       };
-      const canSubmit = () => canSubmitForUser() && this.isCurrentMissingSeerrItem(friend.id, item);
+      const canSubmit = () => canSubmitForUser() && this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest);
 
       if (!canSubmitForUser()) return;
-      if (!this.isCurrentMissingSeerrItem(friend.id, item)) continue;
+      if (!this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest)) continue;
       try {
         const response = await seerr.checkAndRequest(
           tmdbId,
@@ -4098,7 +4098,7 @@ export class HubarrServices {
         }, friend.id);
       } catch (err) {
         if (!canSubmitForUser()) return;
-        if (!this.isCurrentMissingSeerrItem(friend.id, item)) continue;
+        if (!this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest)) continue;
         const error = err instanceof Error ? err.message : String(err);
         this.logger.error("Seerr request creation failed", { tmdbId, mediaType: item.type, error });
         this.db.upsertSeerrRequestState({
@@ -4168,7 +4168,7 @@ export class HubarrServices {
       if (!seerrSettings || seerrSettings.mappingRefreshRequired) {
         throw new Error("Seerr user mappings are being refreshed. Retry after the Seerr request sync finishes.");
       }
-      if (!this.isCurrentMissingSeerrItem(userId, item)) {
+      if (!this.isCurrentMissingSeerrItem(userId, item, true)) {
         throw new Error("Watchlist media identity changed or the item is no longer missing. Retry using the current item.");
       }
     }
@@ -4222,7 +4222,7 @@ export class HubarrServices {
             this.db.getPlexSettingsRevision() !== plexRevision || this.db.getSeerrUserLink(userId)?.effectiveSeerrUserId !== requesterSeerrUserId) {
           throw new Error("Seerr user mapping or connection changed during the request. Retry after user matching finishes.");
         }
-        if (!this.isCurrentMissingSeerrItem(userId, item)) {
+        if (!this.isCurrentMissingSeerrItem(userId, item, true)) {
           throw new Error("This title is no longer missing from the user’s watchlist. No request submitted.");
         }
       },

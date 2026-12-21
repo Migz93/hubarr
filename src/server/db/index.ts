@@ -292,14 +292,14 @@ export class HubarrDatabase {
     return watchlistRepo.getWatchlistItem(this.db, userId, plexItemId);
   }
 
-  hasAvailableWatchlistAlias(userId: number, item: WatchlistItem): boolean {
+  hasAvailableWatchlistAlias(userId: number, item: WatchlistItem, manualRequest = true): boolean {
     // External SQLite commits also invalidate the derived availability index.
     const version = this.db.pragma("data_version", { simple: true }) as number;
     if (this.watchlistDataVersion !== version) {
       this.availableWatchlistAliases.clear();
       this.watchlistDataVersion = version;
     }
-    return watchlistRepo.hasAvailableWatchlistAlias(this.db, userId, item, this.availableWatchlistAliases);
+    return watchlistRepo.hasAvailableWatchlistAlias(this.db, userId, item, this.availableWatchlistAliases, manualRequest);
   }
 
   hasConflictingWatchlistIdentity(item: WatchlistItem): boolean {
