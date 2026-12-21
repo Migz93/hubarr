@@ -581,7 +581,9 @@ test("Seerr connection changes stop queued writes until automatic mappings have 
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   let mappingAvailable = false;
   const requests: number[] = [];
-  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (tmdbId: number) =>
+    tmdbId === 1 && requests.includes(801) ? { id: 1, status: 5 } : null
+  );
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => {
     if (!mappingAvailable) throw new Error("Seerr user list temporarily unavailable");
     return [
@@ -617,8 +619,17 @@ test("Seerr connection changes stop queued writes until automatic mappings have 
     assert.equal(db.getSeerrSettings().mappingRefreshRequired, true);
 
     mappingAvailable = true;
-    await service.runSeerrRequestSync();
+    const revision = db.getSeerrSettingsRevision();
+    const [alice] = db.listUsers();
+    // RSS work queued ahead of a settings-triggered full sync can refresh the
+    // mappings first, without superseding the owner's full-sync request.
+    await service.runSeerrRequestSync({
+      mode: "items", userId: alice.id, triggeredBy: "rss",
+      items: db.getWatchlistItems(alice.id)
+    });
     assert.equal(db.getSeerrSettings().mappingRefreshRequired, false);
+    assert.deepEqual(requests, [501, 801]);
+    await service.runSeerrRequestSync({ mode: "all", triggeredBy: "settings", settingsRevision: revision });
     assert.deepEqual(requests, [501, 801, 802]);
   } finally {
     cleanup();
@@ -655,6 +666,51 @@ test("Seerr does not import or request a title removed during identity lookup", 
     assert.equal(importUser.mock.callCount(), 0);
     assert.equal(createRequest.mock.callCount(), 0);
     assert.equal(db.getSeerrUserLink(user.id), null);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a username changed during connection reconciliation invalidates the old automatic mapping", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
+    { id: 501, plexUsername: "unrelated", plexId: 99, username: null, displayName: null, email: "" },
+    { id: 801, plexUsername: "alice", plexId: 11, username: null, displayName: null, email: "" }
+  ]);
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
+  const createRequest = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => {
+    assert.fail("Must not request through the stale automatic mapping");
+  });
+  let lookupCount = 0;
+  t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => {
+    if (++lookupCount > 1) throw new Error("Verification temporarily unavailable");
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice-renamed", displayName: "Alice", avatarUrl: null }]);
+    return "11";
+  });
+
+  try {
+    db.savePlexSettings({
+      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
+      movieLibraryId: "movies", showLibraryId: "shows"
+    });
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://new-seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: false, mappingRefreshRequired: true,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
+    db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
+
+    await service.runSeerrRequestSync();
+    assert.equal(db.getSeerrSettings().mappingRefreshRequired, false);
+    assert.equal(db.getUser(user.id)?.username, "alice-renamed");
+    assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, null);
+    assert.equal(createRequest.mock.callCount(), 0);
   } finally {
     cleanup();
   }

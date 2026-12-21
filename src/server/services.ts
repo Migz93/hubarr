@@ -3395,7 +3395,7 @@ export class HubarrServices {
         return runId;
       }
 
-      let revision = this.db.getSeerrSettingsRevision();
+      const revision = this.db.getSeerrSettingsRevision();
       if (scope.triggeredBy === "settings" && revision !== scope.settingsRevision) {
         this.db.completeSyncRun(runId, "success", "Seerr settings changed before user matching.", null, "no_changes");
         this.db.saveJobRunState("seerr-request-sync", {
@@ -3411,7 +3411,6 @@ export class HubarrServices {
             await this.syncSeerrUserMappings(users);
             if (this.db.getSeerrSettingsRevision() === revision && connection.mappingRefreshRequired) {
               this.db.updateSeerrSettings({ mappingRefreshRequired: false });
-              revision = this.db.getSeerrSettingsRevision();
             }
           }
         } catch (err) {
@@ -3537,7 +3536,14 @@ export class HubarrServices {
       }
 
       if (this.db.getSeerrSettingsRevision() !== revision) return;
-      if (this.db.getUser(user.id)?.username !== user.username) continue;
+      const currentUser = this.db.getUser(user.id);
+      if (!currentUser) continue;
+      if (currentUser.username !== user.username) {
+        // Identity changed while the lookup was underway. Discard the stale
+        // automatic mapping so it cannot be used on a replacement connection.
+        this.db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: null });
+        continue;
+      }
       if (plexId) this.db.upsertUserIdentifierAlias(user.id, plexId);
       // Only update auto-match; preserve manual and per-user request preferences,
       // including edits made while revalidating a Plex account.
