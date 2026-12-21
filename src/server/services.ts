@@ -3977,16 +3977,17 @@ export class HubarrServices {
       // Settings and user mappings can change during any of the API reads above.
       // The same request lock and conflict handling serve sync and manual writes;
       // the lock owner rechecks eligibility immediately before any submission.
-      const canSubmit = () => {
+      const canSubmitForUser = () => {
         const currentLink = this.db.getSeerrUserLink(friend.id);
         const currentUser = this.db.getUser(friend.id);
         return connectionIsCurrent() && currentLink?.effectiveSeerrUserId === requesterSeerrUserId &&
           (options.manualRequest || currentLink.autoRequestEnabled) && currentUser?.username === friend.username &&
-          (currentUser.enabled || this.db.getAppSettings().trackAllUsers) &&
-          this.isCurrentMissingSeerrItem(friend.id, item);
+          (currentUser.enabled || this.db.getAppSettings().trackAllUsers);
       };
+      const canSubmit = () => canSubmitForUser() && this.isCurrentMissingSeerrItem(friend.id, item);
 
-      if (!canSubmit()) return;
+      if (!canSubmitForUser()) return;
+      if (!this.isCurrentMissingSeerrItem(friend.id, item)) continue;
       try {
         const response = await seerr.checkAndRequest(
           tmdbId,
@@ -4034,7 +4035,8 @@ export class HubarrServices {
           stateChanged
         }, friend.id);
       } catch (err) {
-        if (!canSubmit()) return;
+        if (!canSubmitForUser()) return;
+        if (!this.isCurrentMissingSeerrItem(friend.id, item)) continue;
         const error = err instanceof Error ? err.message : String(err);
         this.logger.error("Seerr request creation failed", { tmdbId, mediaType: item.type, error });
         this.db.upsertSeerrRequestState({

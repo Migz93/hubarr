@@ -484,6 +484,11 @@ export interface SeerrRequestStateView extends SeerrRequestState {
   canResolveMapping?: boolean;
 }
 
+export interface SeerrRequestStateDetails {
+  states: SeerrRequestStateView[];
+  eligibleUserIds: number[];
+}
+
 /** Seerr settings sent to the client (API key never exposed). */
 export interface SeerrSettingsView {
   enabled: boolean;

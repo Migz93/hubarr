@@ -418,7 +418,7 @@ cross-system media matching.
 | `GET` | `/api/users/:id/seerr` | Get the Seerr link record for a user |
 | `PATCH` | `/api/users/:id/seerr` | Update manual override and per-user autoRequestEnabled |
 | `GET` | `/api/watchlists?availability=requested` | Filter Watchlists to items with terminal positive Seerr state |
-| `GET` | `/api/watchlists/seerr-state?plexItemId=` | DB-only read of request states for an item (no live Seerr calls); resolves equivalent item IDs |
+| `GET` | `/api/watchlists/seerr-state?plexItemId=` | DB-only read of request states for an item (no live Seerr calls); resolves equivalent item IDs. Add `&includeEligibility=true` for the IDs of users whose mappings permit manual requests. |
 | `POST` | `/api/watchlists/request` | Manually trigger a Seerr request for a user+item |
 | `POST` | `/api/settings/jobs/seerr-request-sync/run` | Trigger the manual all-user Seerr Request Sync job |
 

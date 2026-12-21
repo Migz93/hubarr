@@ -166,8 +166,17 @@ test("integration routes return connection metadata and recover from unreadable 
     assert.equal(db.getSeerrUserLink(watchlistUser.id)?.manualSeerrUserId, -1);
   }
   assert.equal((await request(stateRoute)).data[0].canResolveMapping, false);
+  const eligibility = () => request(`${stateRoute}&includeEligibility=true`);
+  assert.ok(!(await eligibility()).data.eligibleUserIds.includes(watchlistUser.id));
+  db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: "movie-fixture", outcome: "failed" });
+  assert.equal((await eligibility()).data.states[0].canResolveMapping, false);
+  db.deleteSeerrRequestState(watchlistUser.id, "movie-fixture");
+  assert.deepEqual((await eligibility()).data.states, []);
+  assert.ok(!(await eligibility()).data.eligibleUserIds.includes(watchlistUser.id));
+  db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: "movie-fixture", outcome: "skipped_unlinked_user" });
   await request(`/api/users/${watchlistUser.id}/seerr`, "PATCH", { manualSeerrUserId: null });
   assert.equal((await request(stateRoute)).data[0].canResolveMapping, true);
+  assert.ok((await eligibility()).data.eligibleUserIds.includes(watchlistUser.id));
 
   const mappingRoute = `/api/users/${watchlistUser.id}/seerr`;
   const originalLink = (await request(mappingRoute)).data;

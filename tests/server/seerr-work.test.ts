@@ -1532,3 +1532,41 @@ test("an available movie cannot suppress importing for a show with the same TMDB
     cleanup();
   }
 });
+
+test("a title removed during final status lookup does not suppress later requests", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, mappingRefreshRequired: false, autoImportPlexUsers: true,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
+    db.upsertWatchlistItem(user.id, missingItem("movie-1", "A removed"));
+    db.upsertWatchlistItem(user.id, missingItem("movie-2", "Z still missing"));
+    let firstLookups = 0;
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (tmdbId: number) => {
+      if (tmdbId === 1 && ++firstLookups === 2) {
+        db.deleteWatchlistItem(user.id, "movie-1");
+      }
+      return null;
+    });
+    const requests: number[] = [];
+    t.mock.method(SeerrIntegration.prototype, "createRequest", async (tmdbId: number) => {
+      requests.push(tmdbId);
+      return { id: 42 };
+    });
+    await service.runSeerrRequestSync();
+    assert.equal(firstLookups, 2);
+    assert.deepEqual(requests, [2]);
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
+    assert.equal(db.getSeerrRequestState(user.id, "movie-2")?.outcome, "created");
+  } finally {
+    cleanup();
+  }
+});

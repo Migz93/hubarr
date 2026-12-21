@@ -1829,11 +1829,19 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       res.status(400).json({ error: "plexItemId is required." });
       return;
     }
-    res.json(db.listSeerrRequestStatesForItem(plexItemId).map((state) => {
-      if (state.outcome !== "skipped_unlinked_user") return state;
-      const link = db.getSeerrUserLink(state.userId);
-      return { ...state, canResolveMapping: link?.manualSeerrUserId == null || Boolean(link.effectiveSeerrUserId) };
+    const mappingAllowsRequest = (userId: number) => {
+      const link = db.getSeerrUserLink(userId);
+      return link?.manualSeerrUserId == null || Boolean(link.effectiveSeerrUserId);
+    };
+    const states = db.listSeerrRequestStatesForItem(plexItemId).map((state) => ({
+      ...state, canResolveMapping: mappingAllowsRequest(state.userId)
     }));
+    if (req.query.includeEligibility === "true") {
+      const eligibleUserIds = db.listUsers().filter((user) => mappingAllowsRequest(user.id)).map((user) => user.id);
+      res.json({ states, eligibleUserIds });
+      return;
+    }
+    res.json(states);
   });
 
   /** Manually trigger a Seerr request for a watchlist item */

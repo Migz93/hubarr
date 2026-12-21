@@ -4,7 +4,7 @@ import { formatWatchlistDate } from "../lib/utils";
 import { apiGet, apiPost } from "../lib/api";
 import { getPlexImageSrc } from "../lib/plexImage";
 import { useAccessibleOverlay } from "../lib/useAccessibleOverlay";
-import type { RichItemMetadata, SeerrRequestStateView, SeerrSettingsView, UserRecord, WatchlistUser } from "../../shared/types";
+import type { RichItemMetadata, SeerrRequestStateDetails, SeerrRequestStateView, SeerrSettingsView, UserRecord, WatchlistUser } from "../../shared/types";
 
 interface ModalItem {
   plexItemId: string;
@@ -114,6 +114,7 @@ export function WatchlistItemModal({
   const [rich, setRich] = useState<RichItemMetadata | null>(null);
   const [enrichLoading, setEnrichLoading] = useState(true);
   const [seerrStates, setSeerrStates] = useState<SeerrRequestStateView[]>([]);
+  const [eligibleUserIds, setEligibleUserIds] = useState<number[]>([]);
   const [seerrStateLoaded, setSeerrStateLoaded] = useState(false);
   const [allUsers, setAllUsers] = useState<UserRecord[]>([]);
   const [requestingFor, setRequestingFor] = useState<number | null>(null);
@@ -131,6 +132,7 @@ export function WatchlistItemModal({
     let cancelled = false;
 
     setSeerrStates([]);
+    setEligibleUserIds([]);
     setSeerrStateLoaded(false);
     setRequestError(null);
 
@@ -139,10 +141,11 @@ export function WatchlistItemModal({
       return;
     }
 
-    apiGet<SeerrRequestStateView[]>(`/api/watchlists/seerr-state?plexItemId=${encodeURIComponent(item.plexItemId)}`)
-      .then((states) => {
+    apiGet<SeerrRequestStateDetails>(`/api/watchlists/seerr-state?plexItemId=${encodeURIComponent(item.plexItemId)}&includeEligibility=true`)
+      .then(({ states, eligibleUserIds }) => {
         if (!cancelled) {
           setSeerrStates(states);
+          setEligibleUserIds(eligibleUserIds);
           setSeerrStateLoaded(true);
         }
       })
@@ -185,8 +188,9 @@ export function WatchlistItemModal({
     }
     // Best-effort refresh — if this fails the request already succeeded, so don't surface an error.
     try {
-      const updated = await apiGet<SeerrRequestStateView[]>(`/api/watchlists/seerr-state?plexItemId=${encodeURIComponent(item.plexItemId)}`);
-      setSeerrStates(updated);
+      const updated = await apiGet<SeerrRequestStateDetails>(`/api/watchlists/seerr-state?plexItemId=${encodeURIComponent(item.plexItemId)}&includeEligibility=true`);
+      setSeerrStates(updated.states);
+      setEligibleUserIds(updated.eligibleUserIds);
     } catch (err) {
       console.error("Failed to refresh Seerr state after request", err);
     }
@@ -385,6 +389,9 @@ export function WatchlistItemModal({
                     // explicit no-user choice and suppress duplicate requests.
                     if (!hasGlobalTerminal && userState?.outcome === "skipped_unlinked_user" && userState.canResolveMapping) {
                       badgeOutcome = "__request__";
+                    }
+                    if (!eligibleUserIds.includes(user.userId) && (badgeOutcome === "__request__" || badgeOutcome === "failed")) {
+                      badgeOutcome = null;
                     }
                   }
 
