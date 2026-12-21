@@ -1397,7 +1397,7 @@ test("malformed Seerr user-list pages stop targeted import until a complete list
   const { db, cleanup } = createTestDatabase();
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
-  let mode: "invalid-first" | "invalid-later" | "complete" = "invalid-first";
+  let mode: "invalid-first" | "invalid-later" | "changed-pagination" | "complete" = "invalid-first";
   let imported = false;
   t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => "11");
   t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
@@ -1405,11 +1405,12 @@ test("malformed Seerr user-list pages stop targeted import until a complete list
     if (url.pathname === "/api/v1/movie/1") return Response.json({ id: 1 });
     assert.equal(url.pathname, "/api/v1/user");
     if (mode === "invalid-first") return Response.json({ error: "Incomplete list" });
-    if (mode === "invalid-later") {
+    if (mode === "invalid-later" || mode === "changed-pagination") {
       if (url.searchParams.get("skip") === "0") return Response.json({
         results: [{ id: 500, plexUsername: "other", plexId: 22 }], pageInfo: { pages: 2, results: 2 }
       });
-      return Response.json({ results: null, pageInfo: { pages: 2, results: 2 } });
+      if (mode === "invalid-later") return Response.json({ results: null, pageInfo: { pages: 2, results: 2 } });
+      return Response.json({ results: [{ id: 502, plexId: 33 }], pageInfo: { pages: 3, results: 3 } });
     }
     return Response.json({ results: imported ? [{ id: 501, plexUsername: "alice", plexId: 11 }] : [] });
   });
@@ -1441,6 +1442,10 @@ test("malformed Seerr user-list pages stop targeted import until a complete list
     await service.runSeerrRequestSync();
     assert.deepEqual(imports, []);
     assert.deepEqual(requests, []);
+    mode = "changed-pagination";
+    await service.runSeerrRequestSync();
+    assert.deepEqual(imports, []);
+    assert.match(db.getSeerrRequestState(user.id, "movie-1")?.lastError ?? "", /pagination changed/);
     mode = "complete";
     await service.runSeerrRequestSync();
     assert.deepEqual(imports, ["11"]);

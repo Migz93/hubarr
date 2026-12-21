@@ -1782,7 +1782,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     const connectionId = db.getSeerrSettings().mappingRefreshId ?? null;
     if ("manualSeerrUserId" in body &&
         (("connectionId" in body && body.connectionId !== connectionId) ||
-          (existing?.mappingStatus === "manual_pending" && !("connectionId" in body)))) {
+          ((existing?.mappingStatus === "manual_pending" || (manualSeerrUserId ?? 0) > 0) && !("connectionId" in body)))) {
       res.status(409).json({ error: "Seerr connection changed. Reload the user and confirm the mapping." });
       return;
     }

@@ -167,6 +167,7 @@ test("integration routes return connection metadata and recover from unreadable 
 
   const mappingRoute = `/api/users/${watchlistUser.id}/seerr`;
   const originalLink = (await request(mappingRoute)).data;
+  assert.equal((await request(mappingRoute, "PATCH", { manualSeerrUserId: 5 })).status, 409);
   assert.equal((await request(mappingRoute, "PATCH", { manualSeerrUserId: 5, connectionId: originalLink.connectionId })).status, 200);
   db.updateSeerrSettings({ mappingRefreshRequired: true });
   const pending = (await request(mappingRoute)).data;

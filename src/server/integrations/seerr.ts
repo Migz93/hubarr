@@ -220,14 +220,17 @@ export class SeerrIntegration {
     if (!Number.isSafeInteger(pages) || pages < 0 || (pages === 0 && users.length > 0) ||
         (pages > 1 && users.length === 0)) throw new Error("Seerr returned invalid user pagination.");
 
+    const expected = data.pageInfo?.results ?? data.pageInfo?.count;
     for (let page = 2; page <= pages; page++) {
       const nextData = await this.get<SeerrUsersListResponse>(`/user?take=${take}&skip=${skip + (page - 1) * take}`);
       appendPage(nextData);
+      if (nextData.pageInfo?.pages !== pages || (nextData.pageInfo?.results ?? nextData.pageInfo?.count) !== expected) {
+        throw new Error("Seerr user pagination changed while reading the user list.");
+      }
       if (nextData.results.length === 0) throw new Error("Seerr returned an incomplete user list.");
     }
     // Seerr reports total results across pages. If the total changes while we
     // paginate, retry rather than treating a partial list as authoritative.
-    const expected = data.pageInfo?.results ?? data.pageInfo?.count;
     if (skip === 0 && expected !== undefined && (!Number.isSafeInteger(expected) || users.length !== expected)) {
       throw new Error("Seerr returned an incomplete user list.");
     }
