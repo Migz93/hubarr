@@ -140,6 +140,12 @@ function buildMergedWatchlistGroups(
   for (const row of rows) {
     const alias = watchlistRequestAlias(row);
 
+    mergeRawPayloadGuids(itemGuids, row.plexItemId, row.rawPayload);
+    if (row.discoverKey?.trim()) {
+      const identifiers = itemGuids.get(row.plexItemId) ?? new Set<string>();
+      identifiers.add(row.discoverKey.trim().toLowerCase());
+      itemGuids.set(row.plexItemId, identifiers);
+    }
     const existing = itemsById.get(row.plexItemId);
     if (existing) {
       const currentAddedAt = existing.userAddedAt.get(row.userId);
@@ -157,12 +163,6 @@ function buildMergedWatchlistGroups(
       continue;
     }
 
-    mergeRawPayloadGuids(itemGuids, row.plexItemId, row.rawPayload);
-    if (row.discoverKey?.trim()) {
-      const identifiers = itemGuids.get(row.plexItemId) ?? new Set<string>();
-      identifiers.add(row.discoverKey.trim().toLowerCase());
-      itemGuids.set(row.plexItemId, identifiers);
-    }
 
     itemsById.set(row.plexItemId, {
       plexItemId: row.plexItemId,
@@ -403,51 +403,8 @@ export function hasAvailableWatchlistAlias(db: Database.Database, userId: number
   if (!db.prepare(`SELECT 1 FROM watchlist_cache w JOIN users u ON u.id = w.user_id
     WHERE (w.user_id = ? OR u.enabled = 1 OR ? = 1) AND w.type = ? AND w.matched_rating_key IS NOT NULL LIMIT 1`).get(userId, trackAllUsers, item.type)) return false;
 
-  // Follow the owner's compatible identifiers, including IMDb-only aliases
-  // and transitive matches. Exclude rows with conflicting known TMDB IDs so
-  // an intermediate alias cannot bridge different titles.
-  return Boolean(db.prepare(`
-    WITH RECURSIVE owner_items AS MATERIALIZED (
-      SELECT w.plex_item_id, w.raw_payload, w.discover_key, w.matched_rating_key
-      FROM watchlist_cache w JOIN users u ON u.id = w.user_id
-      WHERE (w.user_id = ? OR u.enabled = 1 OR ? = 1) AND w.type = ?
-    ), raw_guids AS MATERIALIZED (
-      SELECT w.plex_item_id, lower(g.value) AS identifier
-      FROM owner_items w
-      JOIN json_each(CASE WHEN json_valid(w.raw_payload) THEN w.raw_payload ELSE '{}' END, '$.guids') g
-      WHERE g.type = 'text' AND length(g.value) > 0
-    ), tmdb_guids AS MATERIALIZED (
-      SELECT plex_item_id, NULLIF(CAST(CASE
-        WHEN identifier LIKE 'tmdb://%' THEN substr(identifier, length('tmdb://') + 1)
-        ELSE substr(identifier, instr(identifier, 'themoviedb://') + length('themoviedb://'))
-      END AS INTEGER), 0) AS tmdb_id
-      FROM raw_guids WHERE identifier LIKE 'tmdb://%' OR instr(identifier, 'themoviedb://') > 0
-    ), compatible_items AS MATERIALIZED (
-      SELECT w.plex_item_id, w.matched_rating_key, w.discover_key
-      FROM owner_items w WHERE NOT EXISTS (
-        SELECT 1 FROM tmdb_guids g WHERE g.plex_item_id = w.plex_item_id AND g.tmdb_id <> ?
-      )
-    ), identifiers AS MATERIALIZED (
-      SELECT g.plex_item_id, g.identifier FROM raw_guids g
-      JOIN compatible_items w ON w.plex_item_id = g.plex_item_id
-      UNION
-      SELECT plex_item_id, lower(trim(discover_key)) FROM compatible_items
-      WHERE discover_key IS NOT NULL AND trim(discover_key) <> ''
-      UNION
-      SELECT g.plex_item_id, 'tmdb://' || g.tmdb_id FROM tmdb_guids g
-      JOIN compatible_items w ON w.plex_item_id = g.plex_item_id
-      WHERE g.tmdb_id IS NOT NULL
-    ), reachable(plex_item_id) AS (
-      VALUES (?)
-      UNION
-      SELECT other.plex_item_id
-      FROM reachable current
-      JOIN identifiers own ON own.plex_item_id = current.plex_item_id
-      JOIN identifiers other ON other.identifier = own.identifier
-    )
-    SELECT 1 FROM compatible_items w JOIN reachable r ON r.plex_item_id = w.plex_item_id
-    WHERE w.matched_rating_key IS NOT NULL LIMIT 1
-  `).get(userId, trackAllUsers, item.type, tmdbId, item.plexItemId));
+  const rows = loadWatchlistItemSummaries(db, "(f.id = ? OR f.enabled = 1 OR ? = 1) AND w.type = ?", [userId, trackAllUsers, item.type]);
+  return buildMergedWatchlistGroups(rows).some((group) => group.plexAvailable && group.memberItemIds.has(item.plexItemId));
 }
 
 export function hasConflictingWatchlistIdentity(db: Database.Database, item: WatchlistItem): boolean {

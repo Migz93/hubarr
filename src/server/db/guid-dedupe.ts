@@ -1,5 +1,5 @@
 import type { MediaType, WatchlistItem } from "../../shared/types.js";
-import { extractTmdbId } from "../integrations/seerr.js";
+import { extractTmdbId, extractTmdbIds } from "../integrations/seerr.js";
 
 export function mergeRawPayloadGuids(
   itemGuids: Map<string, Set<string>>,
@@ -45,12 +45,15 @@ export function buildGuidMergePlan(
   };
 
   for (const [itemId, guids] of itemGuids) {
-    groupTmdbId.set(itemId, extractTmdbId(Array.from(guids)));
+    const ids = extractTmdbIds(Array.from(guids));
+    if (ids.length > 1) continue;
+    groupTmdbId.set(itemId, ids[0] ?? null);
+    if (ids.length === 1) guids.add(`tmdb://${ids[0]}`);
   }
 
   for (const [plexItemId, guids] of itemGuids) {
     const mediaType = itemTypes.get(plexItemId);
-    if (!mediaType) continue;
+    if (!mediaType || !groupTmdbId.has(plexItemId)) continue;
 
     for (const guid of guids) {
       const scopedGuid = `${mediaType}:${guid}`;

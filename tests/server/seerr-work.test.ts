@@ -2161,6 +2161,20 @@ test("an available equivalent Plex alias prevents importing or requesting for an
     assert.equal(status.mock.callCount(), 0);
     assert.equal(imported.mock.callCount(), 0);
     assert.equal(created.mock.callCount(), 0);
+    db.deleteWatchlistItem(other.id, "other-available-42");
+    const otherTitle = { ...item, plexItemId: "movie-99", title: "Other title", guids: ["imdb://tt123", "tmdb://99"] };
+    const ambiguousTitle = { ...item, plexItemId: "ambiguous", title: "Ambiguous title", guids: ["tmdb://42", "tmdb://99"] };
+    db.upsertWatchlistItem(user.id, otherTitle);
+    db.upsertWatchlistItem(user.id, ambiguousTitle);
+    db.upsertWatchlistItem(other.id, { ...item, plexItemId: "available-alias", guids: ["imdb://tt123"], matchedRatingKey: "456" });
+    const groups = db.getWatchlistGrouped({ page: 1, pageSize: 20 }).items;
+    assert.equal(groups.length, 3);
+    assert.equal(groups.filter((group) => group.plexAvailable).length, 1);
+    for (const candidate of [item, otherTitle]) {
+      const group = groups.find((group) => group.users.some((owner) => owner.plexItemId === candidate.plexItemId));
+      assert.ok(group);
+      assert.equal(db.hasAvailableWatchlistAlias(user.id, candidate), group.plexAvailable);
+    }
   } finally {
     cleanup();
   }
