@@ -3615,9 +3615,9 @@ export class HubarrServices {
         // Seerr can refresh or import an account without returning it in createdUsers.
         // Fetch the current users and verify the exact Plex identity before linking.
         const users = await seerr.getUsers();
-        match = users.find((user) => user.plexId === Number(plexId)) ??
-          users.find((user) => user.plexId == null &&
-            user.plexUsername?.trim().toLowerCase() === friend.username.trim().toLowerCase()) ?? null;
+        const verifiedUsers = users.filter((user) => user.plexId === Number(plexId) ||
+          (user.plexId == null && user.plexUsername?.trim().toLowerCase() === friend.username.trim().toLowerCase()));
+        match = SeerrIntegration.autoMatchUser(verifiedUsers, friend.username, plexId);
         imported = true;
       }
     }

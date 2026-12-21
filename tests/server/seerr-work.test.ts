@@ -190,9 +190,10 @@ test("automatic Seerr import targets a single Plex account and respects mappings
   const { db, cleanup } = createTestDatabase();
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
-  const seerrUsers: Array<{ id: number; plexUsername: string | null; plexId: number | null; username?: string }> = [
+  const seerrUsers: Array<{ id: number; plexUsername: string | null; plexId: number | null; username?: string; email?: string }> = [
     { id: 501, plexUsername: "previous-username", plexId: 12 },
-    { id: 502, plexUsername: "manual-account", plexId: 42 }
+    { id: 502, plexUsername: "manual-account", plexId: 42 },
+    { id: 506, plexUsername: null, plexId: null, username: "Hubarr", email: "hubarr@hubarr.local" }
   ];
   const imports: string[][] = [];
   const requests: Array<{ mediaId: number; requester: string | null; userId?: number }> = [];
@@ -220,6 +221,7 @@ test("automatic Seerr import targets a single Plex account and respects mappings
         <User id="12" username="existing"><Server machineIdentifier="test-server" /></User>
         <User id="13" username="retry"><Server machineIdentifier="test-server" /></User>
         <User id="14" username="impostor"><Server machineIdentifier="test-server" /></User>
+        <User id="15" username="Hubarr"><Server machineIdentifier="test-server" /></User>
       </MediaContainer>`);
     }
     assert.equal(url.hostname, "seerr.test");
@@ -229,6 +231,8 @@ test("automatic Seerr import targets a single Plex account and respects mappings
       imports.push(plexIds);
       if (plexIds[0] === "11") {
         seerrUsers.push({ id: 503, plexUsername: "alice", plexId: 11 });
+      } else if (plexIds[0] === "15") {
+        seerrUsers.push({ id: 507, plexUsername: "Hubarr", plexId: 15 });
       } else if (plexIds[0] === "13") {
         seerrUsers.push({ id: 504, plexUsername: "retry", plexId: 13 });
         // The server completed the import but its response failed.
@@ -264,7 +268,7 @@ test("automatic Seerr import targets a single Plex account and respects mappings
       enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
       autoRequestEnabled: true, autoImportPlexUsers: true, useServiceAccount: false, serviceAccountSeerrUserId: null
     });
-    const names = ["alice", "existing", "manual", "disabled", "unlinked", "retry", "available", "missingids", "impostor"];
+    const names = ["alice", "existing", "manual", "disabled", "unlinked", "retry", "available", "missingids", "impostor", "Hubarr"];
     db.upsertUsers(names.map((username) => ({
       plexUserId: `${username}-community-uuid`, username, displayName: username, avatarUrl: null
     })));
@@ -287,9 +291,10 @@ test("automatic Seerr import targets a single Plex account and respects mappings
     });
 
     await service.runSeerrRequestSync();
-    assert.deepEqual(imports, [["11"], ["13"]]);
+    assert.deepEqual(imports, [["11"], ["15"], ["13"]]);
     assert.equal(db.getSeerrUserLink(userId("alice"))?.effectiveSeerrUserId, 503);
     assert.equal(db.getSeerrUserLink(userId("existing"))?.effectiveSeerrUserId, 501);
+    assert.equal(db.getSeerrUserLink(userId("Hubarr"))?.effectiveSeerrUserId, 507);
     assert.equal(db.getSeerrUserLink(userId("manual"))?.manualSeerrUserId, 502);
     assert.equal(db.getSeerrUserLink(userId("unlinked"))?.manualSeerrUserId, -1);
     assert.equal(db.getSeerrUserLink(userId("retry")), null);
@@ -304,13 +309,14 @@ test("automatic Seerr import targets a single Plex account and respects mappings
     assert.deepEqual(requests.map(({ mediaId, requester, userId }) => ({ mediaId, requester, userId })).sort((a, b) => a.mediaId - b.mediaId), [
       { mediaId: 1, requester: "503", userId: undefined },
       { mediaId: 2, requester: "501", userId: undefined },
-      { mediaId: 3, requester: "502", userId: undefined }
+      { mediaId: 3, requester: "502", userId: undefined },
+      { mediaId: 10, requester: "507", userId: undefined }
     ]);
 
     const retry = await service.triggerManualSeerrRequest(userId("retry"), "movie-6");
     assert.equal(retry.outcome, "created");
     await service.runSeerrRequestSync();
-    assert.deepEqual(imports, [["11"], ["13"]]);
+    assert.deepEqual(imports, [["11"], ["15"], ["13"]]);
     assert.equal(db.getSeerrUserLink(userId("retry"))?.effectiveSeerrUserId, 504);
     assert.equal(db.getSeerrRequestState(userId("retry"), "movie-6")?.outcome, "already_available");
     assert.equal(requests.at(-1)?.requester, "504");

@@ -69,6 +69,9 @@ Hubarr resolves and remembers the numeric Plex ID when Seerr exposes Plex IDs.
 If Hubarr cannot verify the Plex account, it leaves the automatic mapping
 unresolved so a later sync can retry. The user can also be mapped manually.
 
+The dedicated Hubarr service account is excluded from automatic requester
+matching. Explicit manual mappings are preserved.
+
 No fuzzy matching. If more than one Seerr user has the same matching
 `plexUsername` or `username`, the first exact match returned by Seerr is used.
 
