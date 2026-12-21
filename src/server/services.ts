@@ -3608,7 +3608,7 @@ export class HubarrServices {
     seerr: SeerrIntegration,
     plexRevision: string | null,
     manualRequest: boolean
-  ): Promise<void> {
+  ): Promise<ReturnType<SeerrIntegration["evaluateMediaInfo"]> | undefined> {
     const settingsRevision = this.db.getSeerrSettingsRevision();
     const canResolve = () => {
       const link = this.db.getSeerrUserLink(friend.id);
@@ -3651,6 +3651,19 @@ export class HubarrServices {
         const currentSettings = this.db.getSeerrSettings();
         if (!currentSettings.autoImportPlexUsers ||
             !(this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? currentSettings.autoRequestEnabled)) return;
+
+        // Another watchlist owner may have requested this title while the
+        // identity lookup was pending. Recheck Seerr immediately before import.
+        const tmdbId = extractTmdbId(item.guids ?? []);
+        if (!tmdbId) return;
+        const mediaInfo = item.type === "movie" ? await seerr.getMovieStatus(tmdbId) : await seerr.getTvStatus(tmdbId);
+        if (!canResolve()) return;
+        const existing = seerr.evaluateMediaInfo(mediaInfo, 0);
+        if (existing) return existing;
+        // A preference edit during the status lookup must also prevent import.
+        const latestSettings = this.db.getSeerrSettings();
+        if (!latestSettings.autoImportPlexUsers ||
+            !(this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? latestSettings.autoRequestEnabled)) return;
         await seerr.importPlexUser(plexId);
 
         // Seerr can refresh or import an account without returning it in createdUsers.
@@ -3752,6 +3765,34 @@ export class HubarrServices {
     let mappingError: string | null = null;
     let mappingAttempted = false;
 
+    const recordExisting = (item: WatchlistItem, tmdbId: number, evaluation: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>) => {
+      // Item is already known to Seerr — update cached state and move on
+      const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+      const savedState = this.db.upsertSeerrRequestState({
+        userId: friend.id,
+        plexItemId: item.plexItemId,
+        seerrRequestId: evaluation.seerrRequestId,
+        seerrMediaId: evaluation.seerrMediaId,
+        tmdbId,
+        outcome: evaluation.outcome,
+        effectiveSeerrUserId: requesterSeerrUserId,
+        executionSeerrUserId
+      });
+      const stateChanged = this.seerrRequestStateChanged(previousState, savedState);
+      this.db.addSyncRunItem(runId, "seerr.request.existing", "success", {
+        userId: friend.id,
+        displayName: friend.displayName,
+        plexItemId: item.plexItemId,
+        title: item.title,
+        type: item.type,
+        tmdbId,
+        outcome: evaluation.outcome,
+        seerrRequestId: evaluation.seerrRequestId,
+        seerrMediaId: evaluation.seerrMediaId,
+        stateChanged
+      }, friend.id);
+    };
+
     for (const item of missingItems) {
       if (!connectionIsCurrent()) return;
       const tmdbId = extractTmdbId(item.guids ?? []);
@@ -3832,31 +3873,7 @@ export class HubarrServices {
       const evaluation = seerr.evaluateMediaInfo(mediaInfo, requesterSeerrUserId ?? 0);
 
       if (evaluation) {
-        // Item is already known to Seerr — update cached state and move on
-        const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
-        const savedState = this.db.upsertSeerrRequestState({
-          userId: friend.id,
-          plexItemId: item.plexItemId,
-          seerrRequestId: evaluation.seerrRequestId,
-          seerrMediaId: evaluation.seerrMediaId,
-          tmdbId,
-          outcome: evaluation.outcome,
-          effectiveSeerrUserId: requesterSeerrUserId,
-          executionSeerrUserId
-        });
-        const stateChanged = this.seerrRequestStateChanged(previousState, savedState);
-        this.db.addSyncRunItem(runId, "seerr.request.existing", "success", {
-          userId: friend.id,
-          displayName: friend.displayName,
-          plexItemId: item.plexItemId,
-          title: item.title,
-          type: item.type,
-          tmdbId,
-          outcome: evaluation.outcome,
-          seerrRequestId: evaluation.seerrRequestId,
-          seerrMediaId: evaluation.seerrMediaId,
-          stateChanged
-        }, friend.id);
+        recordExisting(item, tmdbId, evaluation);
         continue;
       }
 
@@ -3872,7 +3889,13 @@ export class HubarrServices {
         if (!mappingAttempted) {
           mappingAttempted = true;
           try {
-            await this.resolveSeerrMappingForRequest(friend, item, runId, seerr, plexRevision, options.manualRequest);
+            const existing = await this.resolveSeerrMappingForRequest(friend, item, runId, seerr, plexRevision, options.manualRequest);
+            if (existing) {
+              if (!connectionIsCurrent()) return;
+              if (this.getCurrentSeerrItem(friend.id, item)) recordExisting(item, tmdbId, existing);
+              mappingAttempted = false;
+              continue;
+            }
           } catch (err) {
             const action = seerrSettings.autoImportPlexUsers && autoRequest ? "import" : "mapping";
             mappingError = `Seerr user ${action} failed: ${err instanceof Error ? err.message : String(err)}`;

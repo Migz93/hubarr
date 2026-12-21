@@ -1170,3 +1170,49 @@ test("completed Seerr requests are reported without caching against a corrected 
     cleanup();
   }
 });
+
+test("Seerr is rechecked before importing an account for a title requested during identity lookup", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  let requested = false;
+  t.mock.method(SeerrIntegration.prototype, "getUsers", async () => []);
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () =>
+    requested ? { id: 8, status: 2, requests: [{ id: 90, requestedBy: { id: 501 } }] } : null
+  );
+  t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => {
+    // Another watchlist owner's request completes while this user is resolved.
+    requested = true;
+    return "11";
+  });
+  const imported = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => {
+    assert.fail("Must not import for an already-requested title");
+  });
+  const created = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => {
+    assert.fail("Must not request an already-requested title");
+  });
+  try {
+    db.savePlexSettings({
+      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
+      movieLibraryId: "movies", showLibraryId: "shows"
+    });
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
+
+    await service.runSeerrRequestSync();
+    assert.equal(imported.mock.callCount(), 0);
+    assert.equal(created.mock.callCount(), 0);
+    assert.equal(db.getSeerrUserLink(user.id), null);
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "already_requested");
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, 90);
+  } finally {
+    cleanup();
+  }
+});
