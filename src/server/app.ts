@@ -1633,7 +1633,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
         validatedSeerr = services.buildSeerrIntegration(baseUrl, apiKey);
         const connectionChanged = baseUrl !== current.baseUrl || patch.apiKey !== undefined;
         if ((patch.useServiceAccount ?? current.useServiceAccount) &&
-            (body.useServiceAccount === true || !current.enabled || connectionChanged)) {
+            (body.useServiceAccount === true || body.reconcileServiceAccount === true || !current.enabled || connectionChanged)) {
           patch.serviceAccountSeerrUserId = await validatedSeerr.createOrReconcileServiceAccount(serviceAccountAvatarUrl);
         } else if (!current.enabled || connectionChanged) {
           await validatedSeerr.validate();

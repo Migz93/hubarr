@@ -1110,13 +1110,13 @@ function SeerrTab({
     setError(null);
     setSuccess(false);
     try {
-      const patch: Record<string, unknown> = {
-        enabled: form.enabled,
-        baseUrl: form.baseUrl,
-        autoRequestEnabled: form.autoRequestEnabled,
-        autoImportPlexUsers: form.autoImportPlexUsers,
-        useServiceAccount: form.useServiceAccount
-      };
+      const patch: Record<string, unknown> = {};
+      // Submit only explicit changes so another tab cannot restore stale
+      // preferences or accidentally re-enable account imports.
+      for (const key of ["enabled", "baseUrl", "autoRequestEnabled", "autoImportPlexUsers", "useServiceAccount"] as const) {
+        if (form[key] !== settings.seerr[key]) patch[key] = form[key];
+      }
+      if (form.useServiceAccount) patch.reconcileServiceAccount = true;
       if (form.apiKey) patch["apiKey"] = form.apiKey;
       await apiPatch<SeerrSettingsView>("/api/settings/seerr", patch);
       setSuccess(true);

@@ -149,6 +149,8 @@ test("integration routes return connection metadata and recover from unreadable 
   assert.equal(importEnabled.data.autoImportPlexUsers, true);
   assert.equal(db.getSeerrSettings().autoImportPlexUsers, true);
   assert.equal((await request("/api/settings/seerr", "PATCH", { autoImportPlexUsers: false })).data.autoImportPlexUsers, false);
+  assert.equal((await request("/api/settings/seerr", "PATCH", { reconcileServiceAccount: true })).data.useServiceAccount, false);
+  assert.equal(db.getSeerrSettings().autoImportPlexUsers, false);
 
   // Existing skipped states must leave the manual retry available unless
   // the owner explicitly opted that user out of automatic matching.

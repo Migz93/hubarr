@@ -509,4 +509,5 @@ export interface SeerrSettingsPatch {
   autoRequestEnabled?: boolean;
   autoImportPlexUsers?: boolean;
   useServiceAccount?: boolean;
+  reconcileServiceAccount?: boolean;
 }
