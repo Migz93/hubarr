@@ -249,6 +249,8 @@ test("integration routes return connection metadata and recover from unreadable 
   assert.equal(pending.mappingStatus, "manual_pending");
   assert.equal(pending.effectiveSeerrUserId, null);
   assert.equal((await request(mappingRoute, "PATCH", { manualSeerrUserId: 5, connectionId: originalLink.connectionId })).status, 409);
+  assert.equal((await request(mappingRoute, "PATCH", { autoRequestEnabledOverride: true, connectionId: originalLink.connectionId })).status, 409);
+  assert.equal(db.getSeerrUserLink(watchlistUser.id)?.autoRequestEnabledOverride, null);
   assert.equal((await request(mappingRoute, "PATCH", { autoRequestEnabledOverride: false })).data.mappingStatus, "manual_pending");
   const confirmed = await request(mappingRoute, "PATCH", { manualSeerrUserId: 6, connectionId: pending.connectionId });
   assert.equal(confirmed.status, 200);

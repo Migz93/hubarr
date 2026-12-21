@@ -2176,3 +2176,23 @@ test("upgrading the mapping policy refreshes legacy local-only automatic mapping
     cleanup();
   }
 });
+
+test("watchlist replacement invalidates an old request when media identity changes", () => {
+  const { db, cleanup } = createTestDatabase();
+  try {
+    db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    const movie = missingItem("title-42", "Title");
+    db.upsertWatchlistItem(user.id, movie);
+    db.upsertSeerrRequestState({ userId: user.id, plexItemId: movie.plexItemId, tmdbId: 42, outcome: "created", seerrRequestId: 90, effectiveSeerrUserId: 501 });
+    const corrected = { ...movie, type: "show" as const };
+    db.replaceWatchlistItems(user.id, [corrected]);
+    assert.equal(db.getWatchlistItem(user.id, movie.plexItemId)?.type, "show");
+    assert.equal(db.getSeerrRequestState(user.id, movie.plexItemId), null);
+    db.upsertSeerrRequestState({ userId: user.id, plexItemId: movie.plexItemId, tmdbId: 42, outcome: "created", seerrRequestId: 91, effectiveSeerrUserId: 501 });
+    db.replaceWatchlistItems(user.id, [{ ...corrected, guids: ["tmdb://99"] }]);
+    assert.equal(db.getSeerrRequestState(user.id, movie.plexItemId), null);
+  } finally {
+    cleanup();
+  }
+});

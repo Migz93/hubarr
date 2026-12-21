@@ -5,6 +5,7 @@ import { mergeRawPayloadGuids, preferredWatchlistRequestAlias, watchlistRequestA
 import { getDiscoverKeyForPlexItemId, upsertMediaItemIdentifiers } from "./identifiers.js";
 import { clearUntrackedSeerrObservations, listSeerrRequestedPlexItemIds } from "./seerr.js";
 import { getAppSettings } from "./settings.js";
+import { extractTmdbId } from "../integrations/seerr.js";
 import type { Logger } from "../logger.js";
 
 type ItemSummaryRow = {
@@ -315,15 +316,27 @@ export function deleteWatchlistItem(db: Database.Database, userId: number, plexI
   })();
 }
 
+function invalidateCorrectedWatchlistIdentity(
+  db: Database.Database,
+  userId: number,
+  item: WatchlistItem,
+  previous: WatchlistItem | null
+): boolean {
+  if (!previous) return false;
+  const previousTmdbId = extractTmdbId(previous.guids ?? []);
+  const tmdbId = extractTmdbId(item.guids ?? []);
+  const changed = previous.type !== item.type ||
+    (previousTmdbId !== null && tmdbId !== null && previousTmdbId !== tmdbId);
+  if (changed) {
+    db.prepare("DELETE FROM seerr_request_state WHERE user_id = ? AND plex_item_id = ?").run(userId, item.plexItemId);
+  }
+  return changed;
+}
+
 export function upsertWatchlistItem(db: Database.Database, userId: number, item: WatchlistItem): void {
   const discoverKey = item.discoverKey ?? null;
   db.transaction(() => {
-    db.prepare(`
-      DELETE FROM seerr_request_state
-      WHERE user_id = @userId AND plex_item_id = @plexItemId
-        AND EXISTS (SELECT 1 FROM watchlist_cache w
-          WHERE w.user_id = @userId AND w.plex_item_id = @plexItemId AND w.type <> @type)
-    `).run({ userId, plexItemId: item.plexItemId, type: item.type });
+    const identityChanged = invalidateCorrectedWatchlistIdentity(db, userId, item, getWatchlistItem(db, userId, item.plexItemId));
     db.prepare(`
       INSERT INTO watchlist_cache (
         user_id, plex_item_id, title, type, year, thumb, source, added_at, matched_rating_key, raw_payload, discover_key
@@ -334,7 +347,7 @@ export function upsertWatchlistItem(db: Database.Database, userId: number, item:
         type = excluded.type,
         year = excluded.year,
         thumb = excluded.thumb,
-        matched_rating_key = CASE WHEN watchlist_cache.type <> excluded.type THEN excluded.matched_rating_key
+        matched_rating_key = CASE WHEN @identityChanged THEN excluded.matched_rating_key
           ELSE COALESCE(excluded.matched_rating_key, matched_rating_key) END,
         source = excluded.source,
         raw_payload = excluded.raw_payload,
@@ -343,7 +356,7 @@ export function upsertWatchlistItem(db: Database.Database, userId: number, item:
           WHEN added_at = '2001-01-01T00:00:00.000Z' THEN excluded.added_at
           ELSE added_at
         END
-    `).run({ userId, ...item, rawPayload: JSON.stringify(item), discoverKey });
+    `).run({ userId, ...item, rawPayload: JSON.stringify(item), discoverKey, identityChanged: Number(identityChanged) });
     upsertMediaItemIdentifiers(db, item);
   })();
 }
@@ -358,6 +371,12 @@ export function replaceWatchlistItems(db: Database.Database, userId: number, ite
   `);
 
   db.transaction(() => {
+    const previous = new Map(getWatchlistItems(db, userId).map((item) => [item.plexItemId, item]));
+    for (const item of items) {
+      if (invalidateCorrectedWatchlistIdentity(db, userId, item, previous.get(item.plexItemId) ?? null)) {
+        upsertMediaItemIdentifiers(db, item);
+      }
+    }
     del.run(userId);
     for (const item of items) {
       insert.run({ userId, ...item, rawPayload: JSON.stringify(item), discoverKey: item.discoverKey ?? null });

@@ -646,7 +646,8 @@ function EditModal({
 
       if (seerrEnabled && seerrLinkLoaded && (seerrMappingChanged || seerrAutoRequestChanged)) {
         await apiPatch<SeerrUserLink>(`/api/users/${user.id}/seerr`, {
-          ...(seerrMappingChanged && { manualSeerrUserId, connectionId: seerrLink?.connectionId ?? null }),
+          connectionId: seerrLink?.connectionId ?? null,
+          ...(seerrMappingChanged && { manualSeerrUserId }),
           ...(seerrAutoRequestChanged && { autoRequestEnabledOverride })
         });
       }
