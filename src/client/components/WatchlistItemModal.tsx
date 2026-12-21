@@ -119,6 +119,7 @@ export function WatchlistItemModal({
   const [allUsers, setAllUsers] = useState<UserRecord[]>([]);
   const [requestingFor, setRequestingFor] = useState<number | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
+  const [requestNotice, setRequestNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setEnrichLoading(true);
@@ -135,6 +136,7 @@ export function WatchlistItemModal({
     setEligibleUserIds([]);
     setSeerrStateLoaded(false);
     setRequestError(null);
+    setRequestNotice(null);
 
     if (!seerrSettings?.enabled || item.plexAvailable) {
       setSeerrStateLoaded(true);
@@ -176,10 +178,13 @@ export function WatchlistItemModal({
   async function requestForUser(userId: number) {
     setRequestingFor(userId);
     setRequestError(null);
+    setRequestNotice(null);
+    let outcome: string;
     try {
       const result = await apiPost<{ outcome: string; error?: string }>("/api/watchlists/request", {
         userId, plexItemId: item.plexItemId
       });
+      outcome = result.outcome;
       if (result.outcome === "failed") setRequestError(result.error ?? "Seerr request failed.");
     } catch (err) {
       setRequestError(err instanceof Error ? err.message : "Request failed.");
@@ -191,6 +196,9 @@ export function WatchlistItemModal({
       const updated = await apiGet<SeerrRequestStateDetails>(`/api/watchlists/seerr-state?plexItemId=${encodeURIComponent(item.plexItemId)}&includeEligibility=true`);
       setSeerrStates(updated.states);
       setEligibleUserIds(updated.eligibleUserIds);
+      if (TERMINAL_POSITIVE.has(outcome) && !updated.states.some((state) => TERMINAL_POSITIVE.has(state.outcome ?? ""))) {
+        setRequestNotice("This title is already in Seerr.");
+      }
     } catch (err) {
       console.error("Failed to refresh Seerr state after request", err);
     }
@@ -359,6 +367,9 @@ export function WatchlistItemModal({
               <div className="text-xs text-on-surface-variant mb-2">
                 On watchlist of {item.users.length} user{item.users.length !== 1 ? "s" : ""}
               </div>
+              {requestNotice && (
+                <div role="status" className="mb-2 px-3 py-2 rounded-lg bg-success/10 text-success text-xs">{requestNotice}</div>
+              )}
               {requestError && (
                 <div className="mb-2 px-3 py-2 rounded-lg bg-error/10 text-error text-xs">
                   {requestError}

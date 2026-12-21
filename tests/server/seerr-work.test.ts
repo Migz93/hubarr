@@ -1244,6 +1244,10 @@ test("Seerr is rechecked before importing an account for a title requested durin
     await service.runSeerrRequestSync();
     db.updateSeerrSettings({ autoRequestEnabled: false });
     assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
+    const manual = await service.triggerManualSeerrRequest(user.id, "movie-1");
+    assert.equal(manual.outcome, "already_requested");
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
+    assert.equal(imported.mock.callCount(), 0);
   } finally {
     cleanup();
   }

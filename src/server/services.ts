@@ -3776,6 +3776,7 @@ export class HubarrServices {
     let mappingAttempted = false;
 
     const recordExisting = (item: WatchlistItem, tmdbId: number, evaluation: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>) => {
+      let cacheObservation = true;
       if (!requesterSeerrUserId) {
         const currentLink = this.db.getSeerrUserLink(friend.id);
         const currentUser = this.db.getUser(friend.id);
@@ -3783,20 +3784,27 @@ export class HubarrServices {
         if (currentLink?.manualSeerrUserId != null || currentUser?.username !== friend.username ||
             (!currentUser.enabled && !this.db.getAppSettings().trackAllUsers) ||
             (!options.manualRequest && !currentAutoRequest)) return;
+        // A manual-only unlinked observation has no automatic refresh path.
+        // Return the live outcome via History without blocking future requests.
+        cacheObservation = currentAutoRequest;
       }
-      // Item is already known to Seerr — update cached state and move on
-      const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
-      const savedState = this.db.upsertSeerrRequestState({
-        userId: friend.id,
-        plexItemId: item.plexItemId,
-        seerrRequestId: evaluation.seerrRequestId,
-        seerrMediaId: evaluation.seerrMediaId,
-        tmdbId,
-        outcome: evaluation.outcome,
-        effectiveSeerrUserId: requesterSeerrUserId,
-        executionSeerrUserId
-      });
-      const stateChanged = this.seerrRequestStateChanged(previousState, savedState);
+      let stateChanged = false;
+      if (cacheObservation) {
+        const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+        const savedState = this.db.upsertSeerrRequestState({
+          userId: friend.id,
+          plexItemId: item.plexItemId,
+          seerrRequestId: evaluation.seerrRequestId,
+          seerrMediaId: evaluation.seerrMediaId,
+          tmdbId,
+          outcome: evaluation.outcome,
+          effectiveSeerrUserId: requesterSeerrUserId,
+          executionSeerrUserId
+        });
+        stateChanged = this.seerrRequestStateChanged(previousState, savedState);
+      } else {
+        this.db.deleteSeerrRequestState(friend.id, item.plexItemId);
+      }
       this.db.addSyncRunItem(runId, "seerr.request.existing", "success", {
         userId: friend.id,
         displayName: friend.displayName,
