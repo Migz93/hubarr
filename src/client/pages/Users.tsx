@@ -595,27 +595,25 @@ function EditModal({
     setSeerrLinkLoadError(null);
     setSeerrUsers([]);
     apiGet<SeerrUserLink>(`/api/users/${user.id}/seerr`)
-      .then((link) => {
+      .then(async (link) => {
         if (!isCurrentRequest()) return;
         setSeerrLink(link);
         setManualSeerrUserId(link.manualSeerrUserId);
         setSeerrMappingChanged(false);
         setAutoRequestEnabledOverride(link.autoRequestEnabledOverride);
         setSeerrLinkLoaded(true);
+        const result = await apiGet<{ users: SeerrUser[]; connectionId: string | null }>(
+          "/api/settings/seerr/users?includeConnection=true"
+        );
+        if (!isCurrentRequest()) return;
+        if (result.connectionId !== link.connectionId) {
+          throw new Error("Seerr connection changed. Reopen the user to reload the mapping.");
+        }
+        setSeerrUsers(result.users);
       })
       .catch((err) => {
         if (!isCurrentRequest()) return;
-        console.error("Failed to load Seerr user link", { error: err, userId: currentUserId });
-        setSeerrLinkLoadError(err instanceof Error ? err.message : String(err));
-      });
-    apiGet<SeerrUser[]>("/api/settings/seerr/users")
-      .then((users) => {
-        if (!isCurrentRequest()) return;
-        setSeerrUsers(users);
-      })
-      .catch((err) => {
-        if (!isCurrentRequest()) return;
-        console.error("Failed to load Seerr users list", { error: err });
+        console.error("Failed to load Seerr user mapping", { error: err, userId: currentUserId });
         setSeerrLinkLoadError(err instanceof Error ? err.message : String(err));
       });
 

@@ -1699,16 +1699,22 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   }));
 
   /** List Seerr users for the mapping dropdown */
-  app.get("/api/settings/seerr/users", requireAuth, work.handler(async (_req, res) => {
+  app.get("/api/settings/seerr/users", requireAuth, work.handler(async (req, res) => {
     try {
-      const { baseUrl } = db.getSeerrSettings();
+      const { baseUrl, mappingRefreshId } = db.getSeerrSettings();
       const apiKey = baseUrl ? db.getSeerrApiKey() : "";
       if (!apiKey) {
         res.status(400).json({ error: "Seerr is not configured." });
         return;
       }
       integrationUrl(baseUrl);
-      res.json(await services.buildSeerrIntegration(baseUrl, apiKey).getUsers());
+      const users = await services.buildSeerrIntegration(baseUrl, apiKey).getUsers();
+      const connectionId = mappingRefreshId ?? null;
+      if (connectionId !== (db.getSeerrSettings().mappingRefreshId ?? null)) {
+        res.status(409).json({ error: "Seerr connection changed. Reload the user mapping." });
+        return;
+      }
+      res.json(req.query.includeConnection === "true" ? { users, connectionId } : users);
     } catch (err) {
       res.status(400).json({ error: connectionError(err, "Could not fetch users from Seerr.") });
     }

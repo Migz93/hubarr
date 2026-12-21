@@ -414,7 +414,7 @@ cross-system media matching.
 | `GET` | `/api/settings` | Extended to include `seerr: SeerrSettingsView` (apiKey redacted) |
 | `PATCH` | `/api/settings/seerr` | Save Seerr settings; reconciles or deletes service account; kicks off auto-match sync |
 | `POST` | `/api/settings/seerr/test` | Test connectivity against provided or stored credentials |
-| `GET` | `/api/settings/seerr/users` | List Seerr users for the mapping UI dropdown |
+| `GET` | `/api/settings/seerr/users` | List Seerr users for the mapping UI dropdown. Use `?includeConnection=true` to include the connection ID. |
 | `GET` | `/api/users/:id/seerr` | Get the Seerr link record for a user |
 | `PATCH` | `/api/users/:id/seerr` | Update manual override and per-user autoRequestEnabled |
 | `GET` | `/api/watchlists?availability=requested` | Filter Watchlists to items with terminal positive Seerr state |

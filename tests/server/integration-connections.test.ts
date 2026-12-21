@@ -179,6 +179,24 @@ test("integration routes return connection metadata and recover from unreadable 
   assert.equal(confirmed.status, 200);
   assert.equal(confirmed.data.effectiveSeerrUserId, 6);
   assert.equal(confirmed.data.autoRequestEnabledOverride, false);
+  const listStarted = Promise.withResolvers<void>();
+  const listFinished = Promise.withResolvers<Awaited<ReturnType<SeerrIntegration["getUsers"]>>>();
+  const listMock = t.mock.method(SeerrIntegration.prototype, "getUsers", () => {
+    listStarted.resolve();
+    return listFinished.promise;
+  });
+  const staleList = request("/api/settings/seerr/users?includeConnection=true");
+  await listStarted.promise;
+  db.updateSeerrSettings({ mappingRefreshRequired: true });
+  listFinished.resolve([{ id: 6, plexId: null, plexUsername: null, username: "old", displayName: null, email: "" }]);
+  assert.equal((await staleList).status, 409);
+  listMock.mock.mockImplementation(async () => []);
+  const currentList = await request("/api/settings/seerr/users?includeConnection=true");
+  assert.equal(currentList.status, 200);
+  assert.deepEqual(currentList.data, { users: [], connectionId: (await request(mappingRoute)).data.connectionId });
+  assert.deepEqual((await request("/api/settings/seerr/users")).data, []);
+  listMock.mock.restore();
+
 
   assert.deepEqual((await request("/api/settings/seerr/test", "POST", {})).data, { ok: true, version: "3.1", userCount: 1 });
   assert.equal(calls.at(-1)?.token, seerr.apiKey);
