@@ -12,6 +12,10 @@ import type { HubarrDatabase } from "../../src/server/db/index.js";
 import type { SeerrStoredSettings } from "../../src/server/db/settings.js";
 import { createCapturingLogger } from "./test-helpers.js";
 
+function seerrAccount(id: number, plexUsername: string | null, plexId?: number | null) {
+  return { id, plexUsername, ...(plexId === undefined ? {} : { plexId }), username: null, displayName: null, email: "" };
+}
+
 function mockMissingMovie(t: test.TestContext) {
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
 }
@@ -24,7 +28,7 @@ function mockAliceSeerrAccount(t: test.TestContext, db: HubarrDatabase) {
   savePlexFixture(db);
   const lookup = mockPlexAccount(t);
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
-    { id: 501, plexUsername: "alice", username: null, displayName: null, email: "" }
+    seerrAccount(501, "alice")
   ]);
   return lookup;
 }
@@ -458,7 +462,7 @@ test("Seerr automatic import rechecks opt-outs after the existing-user lookup", 
   mockMissingMovie(t);
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => {
     db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1, autoRequestEnabledOverride: false });
-    return [{ id: 501, plexUsername: "alice", username: null, displayName: null, email: "" }];
+    return [seerrAccount(501, "alice")];
   });
   const importUser = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => {
     assert.fail("Must not import after opt-out");
@@ -505,7 +509,7 @@ test("Seerr defers unresolved identity conflicts until Plex verification succeed
   let plexId: string | null = null;
   let plexAvailable = false;
   let users = [
-    { id: 301, plexUsername: "previous-name", plexId: 11, username: null, displayName: null, email: "" },
+    seerrAccount(301, "previous-name", 11),
     { id: 302, plexUsername: null, plexId: null, username: "alice", displayName: null, email: "" }
   ];
   t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => {
@@ -554,7 +558,7 @@ test("Seerr defers unresolved identity conflicts until Plex verification succeed
 
   // With a known numeric identity, an absent account with imports disabled
   // needs no additional Plex call and remains an ordinary unresolved mapping.
-  users = [{ id: 303, plexUsername: "different", plexId: 12, username: null, displayName: null, email: "" }];
+  users = [seerrAccount(303, "different", 12)];
   plexAvailable = false;
   db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: null });
   await service.runSeerrRequestSync();
@@ -588,104 +592,100 @@ test("queued manual Seerr import reloads watchlist eligibility and reports only 
   const createRequest = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => {
     assert.fail("No requests should be created");
   });
-  try {
-    saveSeerrFixture(db);
-    db.upsertUsers([
-      { plexUserId: "first", username: "alice", displayName: "Alice", avatarUrl: null },
-      { plexUserId: "second", username: "bob", displayName: "Bob", avatarUrl: null }
-    ]);
-    const [alice, bob] = db.listUsers();
-    db.updateUser(alice.id, { enabled: true });
-    db.updateUser(bob.id, { enabled: true });
-    db.upsertSeerrUserLink({ userId: alice.id, manualSeerrUserId: 501 });
-    const blockedTitle = missingItem("movie-1", "First");
-    const manualTitle = missingItem("movie-2", "Second");
-    db.upsertWatchlistItem(alice.id, blockedTitle);
-    db.upsertWatchlistItem(bob.id, manualTitle);
-    db.upsertSeerrRequestState({ userId: bob.id, plexItemId: manualTitle.plexItemId, outcome: "created", seerrRequestId: 42 });
+  t.after(() => { proceed.resolve(); cleanup(); });
+  saveSeerrFixture(db);
+  db.upsertUsers([
+    { plexUserId: "first", username: "alice", displayName: "Alice", avatarUrl: null },
+    { plexUserId: "second", username: "bob", displayName: "Bob", avatarUrl: null }
+  ]);
+  const [alice, bob] = db.listUsers();
+  db.updateUser(alice.id, { enabled: true });
+  db.updateUser(bob.id, { enabled: true });
+  db.upsertSeerrUserLink({ userId: alice.id, manualSeerrUserId: 501 });
+  const blockedTitle = missingItem("movie-1", "First");
+  const manualTitle = missingItem("movie-2", "Second");
+  db.upsertWatchlistItem(alice.id, blockedTitle);
+  db.upsertWatchlistItem(bob.id, manualTitle);
+  db.upsertSeerrRequestState({ userId: bob.id, plexItemId: manualTitle.plexItemId, outcome: "created", seerrRequestId: 42 });
 
-    const blockQueue = () => service.runSeerrRequestSync({
-      mode: "items", userId: alice.id, items: [blockedTitle], triggeredBy: "rss"
-    });
-    let active = blockQueue();
-    await started.promise;
-    const removed = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
-    const removedResult = assert.rejects(removed, /Watchlist item not found/);
-    db.deleteWatchlistItem(bob.id, manualTitle.plexItemId);
-    proceed.resolve();
-    await active;
-    await removedResult;
+  const blockQueue = () => service.runSeerrRequestSync({
+    mode: "items", userId: alice.id, items: [blockedTitle], triggeredBy: "rss"
+  });
+  let active = blockQueue();
+  await started.promise;
+  const removed = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
+  const removedResult = assert.rejects(removed, /Watchlist item not found/);
+  db.deleteWatchlistItem(bob.id, manualTitle.plexItemId);
+  proceed.resolve();
+  await active;
+  await removedResult;
 
-    db.upsertWatchlistItem(bob.id, manualTitle);
-    started = Promise.withResolvers<void>();
-    proceed = Promise.withResolvers<void>();
-    active = blockQueue();
-    await started.promise;
-    const corrected = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
-    const correctedResult = assert.rejects(corrected, /media identity changed/i);
-    db.upsertWatchlistItem(bob.id, { ...manualTitle, guids: ["tmdb://20"] });
-    proceed.resolve();
-    await active;
-    await correctedResult;
+  db.upsertWatchlistItem(bob.id, manualTitle);
+  started = Promise.withResolvers<void>();
+  proceed = Promise.withResolvers<void>();
+  active = blockQueue();
+  await started.promise;
+  const corrected = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
+  const correctedResult = assert.rejects(corrected, /media identity changed/i);
+  db.upsertWatchlistItem(bob.id, { ...manualTitle, guids: ["tmdb://20"] });
+  proceed.resolve();
+  await active;
+  await correctedResult;
 
-    // The same selection is preserved while a preliminary legacy mapping refresh waits.
-    db.upsertWatchlistItem(bob.id, manualTitle);
-    started = Promise.withResolvers<void>();
-    proceed = Promise.withResolvers<void>();
-    active = blockQueue();
-    await started.promise;
-    db.updateSeerrSettings({ mappingRefreshRequired: true });
-    const correctedDuringRefresh = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
-    const correctedRefreshResult = assert.rejects(correctedDuringRefresh, /media identity changed/i);
-    db.upsertWatchlistItem(bob.id, { ...manualTitle, guids: ["tmdb://21"] });
-    proceed.resolve();
-    await active;
-    await correctedRefreshResult;
-    db.upsertSeerrUserLink({ userId: alice.id, manualSeerrUserId: 501 });
+  // The same selection is preserved while a preliminary legacy mapping refresh waits.
+  db.upsertWatchlistItem(bob.id, manualTitle);
+  started = Promise.withResolvers<void>();
+  proceed = Promise.withResolvers<void>();
+  active = blockQueue();
+  await started.promise;
+  db.updateSeerrSettings({ mappingRefreshRequired: true });
+  const correctedDuringRefresh = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
+  const correctedRefreshResult = assert.rejects(correctedDuringRefresh, /media identity changed/i);
+  db.upsertWatchlistItem(bob.id, { ...manualTitle, guids: ["tmdb://21"] });
+  proceed.resolve();
+  await active;
+  await correctedRefreshResult;
+  db.upsertSeerrUserLink({ userId: alice.id, manualSeerrUserId: 501 });
 
-    db.upsertWatchlistItem(bob.id, manualTitle);
-    started = Promise.withResolvers<void>();
-    proceed = Promise.withResolvers<void>();
-    active = blockQueue();
-    await started.promise;
-    const disabled = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
-    const disabledResult = assert.rejects(disabled, /No Seerr request was attempted/);
-    db.upsertSeerrUserLink({ userId: bob.id, manualSeerrUserId: -1 });
-    proceed.resolve();
-    await active;
-    await disabledResult;
-    db.upsertSeerrUserLink({ userId: bob.id, manualSeerrUserId: null });
-    started = Promise.withResolvers<void>();
-    proceed = Promise.withResolvers<void>();
-    active = blockQueue();
-    await started.promise;
-    const switched = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
-    const switchedResult = assert.rejects(switched, /connection changed before the queued manual request/i);
-    db.updateSeerrSettings({ baseUrl: "http://replacement-seerr.test", mappingRefreshRequired: true });
-    proceed.resolve();
-    await active;
-    await switchedResult;
+  db.upsertWatchlistItem(bob.id, manualTitle);
+  started = Promise.withResolvers<void>();
+  proceed = Promise.withResolvers<void>();
+  active = blockQueue();
+  await started.promise;
+  const disabled = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
+  const disabledResult = assert.rejects(disabled, /No Seerr request was attempted/);
+  db.upsertSeerrUserLink({ userId: bob.id, manualSeerrUserId: -1 });
+  proceed.resolve();
+  await active;
+  await disabledResult;
+  db.upsertSeerrUserLink({ userId: bob.id, manualSeerrUserId: null });
+  started = Promise.withResolvers<void>();
+  proceed = Promise.withResolvers<void>();
+  active = blockQueue();
+  await started.promise;
+  const switched = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
+  const switchedResult = assert.rejects(switched, /connection changed before the queued manual request/i);
+  db.updateSeerrSettings({ baseUrl: "http://replacement-seerr.test", mappingRefreshRequired: true });
+  proceed.resolve();
+  await active;
+  await switchedResult;
 
-    // Even the preliminary mapping-only refresh is bound to the connection
-    // accepted by the manual action.
-    db.updateSeerrSettings({ mappingRefreshRequired: false });
-    db.upsertSeerrUserLink({ userId: alice.id, manualSeerrUserId: 501 });
-    started = Promise.withResolvers<void>();
-    proceed = Promise.withResolvers<void>();
-    active = blockQueue();
-    await started.promise;
-    db.updateSeerrSettings({ mappingRefreshRequired: true });
-    const pendingRefresh = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
-    const refreshResult = assert.rejects(pendingRefresh, /connection changed before the queued manual request/i);
-    db.updateSeerrSettings({ baseUrl: "http://another-seerr.test", mappingRefreshRequired: true });
-    proceed.resolve();
-    await active;
-    await refreshResult;
-    assert.equal(createRequest.mock.callCount(), 0);
-  } finally {
-    proceed.resolve();
-    cleanup();
-  }
+  // Even the preliminary mapping-only refresh is bound to the connection
+  // accepted by the manual action.
+  db.updateSeerrSettings({ mappingRefreshRequired: false });
+  db.upsertSeerrUserLink({ userId: alice.id, manualSeerrUserId: 501 });
+  started = Promise.withResolvers<void>();
+  proceed = Promise.withResolvers<void>();
+  active = blockQueue();
+  await started.promise;
+  db.updateSeerrSettings({ mappingRefreshRequired: true });
+  const pendingRefresh = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
+  const refreshResult = assert.rejects(pendingRefresh, /connection changed before the queued manual request/i);
+  db.updateSeerrSettings({ baseUrl: "http://another-seerr.test", mappingRefreshRequired: true });
+  proceed.resolve();
+  await active;
+  await refreshResult;
+  assert.equal(createRequest.mock.callCount(), 0);
 });
 
 test("Seerr connection changes stop queued writes until automatic mappings have been refreshed", async (t) => {
@@ -700,8 +700,8 @@ test("Seerr connection changes stop queued writes until automatic mappings have 
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => {
     if (!mappingAvailable) throw new Error("Seerr user list temporarily unavailable");
     return [
-      { id: 801, plexUsername: "alice", username: null, displayName: null, email: "" },
-      { id: 802, plexUsername: "bob", username: null, displayName: null, email: "" }
+      seerrAccount(801, "alice"),
+      seerrAccount(802, "bob")
     ];
   });
   t.mock.method(SeerrIntegration.prototype, "createRequest", async (_id: number, _kind: string, requester: number) => {
@@ -768,8 +768,8 @@ test("Seerr does not import or request a title removed during identity lookup", 
 test("a username changed during connection reconciliation invalidates the old automatic mapping", async (t) => {
   const { db, service } = createSeerrFixture(t);
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
-    { id: 501, plexUsername: "unrelated", plexId: 99, username: null, displayName: null, email: "" },
-    { id: 801, plexUsername: "alice", plexId: 11, username: null, displayName: null, email: "" }
+    seerrAccount(501, "unrelated", 99),
+    seerrAccount(801, "alice", 11)
   ]);
   mockMissingMovie(t);
   const createRequest = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => {
@@ -829,7 +829,7 @@ test("legacy automatic service-account links are refreshed before a manual reque
   const imported: string[] = [];
   t.mock.method(SeerrIntegration.prototype, "importPlexUser", async (id: string) => {
     imported.push(id);
-    seerrUsers.push({ id: 507, plexUsername: "Hubarr", plexId: 15, username: null, displayName: null, email: "" });
+    seerrUsers.push(seerrAccount(507, "Hubarr", 15));
   });
   const requested: number[] = [];
   t.mock.method(SeerrIntegration.prototype, "createRequest", async (_id: number, _kind: string, requester: number) => {
@@ -911,7 +911,7 @@ test("manual-only Seerr requests retry identity verification without importing n
   const { db, service } = createSeerrFixture(t);
   let plexAvailable = false;
   let seerrUsers: Array<{ id: number; plexId: number; plexUsername: string; username: null; displayName: null; email: string }> = [
-    { id: 501, plexId: 11, plexUsername: "previous-name", username: null, displayName: null, email: "" }
+    seerrAccount(501, "previous-name", 11)
   ];
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => seerrUsers);
   mockMissingMovie(t);
@@ -949,7 +949,7 @@ test("manual-only Seerr requests retry identity verification without importing n
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "failed");
   assert.deepEqual(requests, [501]);
 
-  seerrUsers = [{ id: 502, plexId: 11, plexUsername: "previous-name", username: null, displayName: null, email: "" }];
+  seerrUsers = [seerrAccount(502, "previous-name", 11)];
   const retried = await service.triggerManualSeerrRequest(user.id, "movie-1");
   assert.equal(retried.outcome, "created");
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "created");
@@ -995,27 +995,23 @@ test("queued newly linked and direct manual requests share one Seerr submission 
     accepted = true;
     throw new SeerrHttpError(409, "Request already exists");
   });
-  try {
-    saveSeerrFixture(db, { autoRequestEnabled: false, autoImportPlexUsers: false });
-    const user = seedAliceWithMissingItem(db);
+  t.after(() => { proceed.resolve(); cleanup(); });
+  saveSeerrFixture(db, { autoRequestEnabled: false, autoImportPlexUsers: false });
+  const user = seedAliceWithMissingItem(db);
 
-    const first = service.triggerManualSeerrRequest(user.id, "movie-1");
-    await started.promise;
-    assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 501);
-    const second = service.triggerManualSeerrRequest(user.id, "movie-1");
-    proceed.resolve();
-    const results = await Promise.all([first, second]);
-    assert.equal(createRequest.mock.callCount(), 1);
-    for (const result of results) {
-      assert.equal(result.outcome, "already_requested");
-      assert.equal(result.seerrRequestId, 42);
-    }
-    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "already_requested");
-    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, 42);
-  } finally {
-    proceed.resolve();
-    cleanup();
+  const first = service.triggerManualSeerrRequest(user.id, "movie-1");
+  await started.promise;
+  assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 501);
+  const second = service.triggerManualSeerrRequest(user.id, "movie-1");
+  proceed.resolve();
+  const results = await Promise.all([first, second]);
+  assert.equal(createRequest.mock.callCount(), 1);
+  for (const result of results) {
+    assert.equal(result.outcome, "already_requested");
+    assert.equal(result.seerrRequestId, 42);
   }
+  assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "already_requested");
+  assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, 42);
 });
 
 test("a completed manual request retains its Seerr outcome if Plex availability changes during submission", async (t) => {
@@ -1135,7 +1131,7 @@ test("a failed pre-import status lookup does not block later titles for the same
   let imported = false;
   let firstLookups = 0;
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => imported ? [
-    { id: 501, plexId: 11, plexUsername: "alice", username: null, displayName: null, email: "" }
+    seerrAccount(501, "alice", 11)
   ] : []);
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (tmdbId: number) => {
     if (tmdbId === 1 && ++firstLookups === 2) throw new Error("Temporary status failure");
@@ -1166,7 +1162,7 @@ test("a Seerr 404 for a movie or show cannot cause an account import", async (t)
   const { db, service } = createSeerrFixture(t);
   let imported = false;
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => imported ? [
-    { id: 501, plexId: 11, plexUsername: "alice", username: null, displayName: null, email: "" }
+    seerrAccount(501, "alice", 11)
   ] : []);
   mockPlexAccount(t);
   t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
@@ -1217,7 +1213,7 @@ test("a replacement Seerr instance cannot reuse a stale manual mapping for an im
   t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => "12");
   t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => {
     // The new server reuses the previous manual Seerr ID for Bob.
-    users.push({ id: 5, plexId: 12, plexUsername: "bob", username: null, displayName: null, email: "" });
+    users.push(seerrAccount(5, "bob", 12));
   });
   const requested: Array<{ tmdbId: number; requester: number }> = [];
   t.mock.method(SeerrIntegration.prototype, "createRequest", async (tmdbId: number, _type: string, requester: number) => {
@@ -1322,7 +1318,7 @@ test("an available movie cannot suppress importing for a show with the same TMDB
   mockPlexAccount(t);
   t.mock.method(SeerrIntegration.prototype, "importPlexUser", async (id: string) => {
     imports.push(id);
-    seerrUsers.push({ id: 501, plexId: 11, plexUsername: "alice", username: null, displayName: null, email: "" });
+    seerrUsers.push(seerrAccount(501, "alice", 11));
   });
   t.mock.method(SeerrIntegration.prototype, "createRequest", async (tmdbId: number, mediaType: string, requester: number) => {
     requests.push({ tmdbId, mediaType, requester });
@@ -1389,24 +1385,20 @@ test("an in-flight existing-title lookup cannot restore an opted-out unlinked us
   const service = createSeerrService(db);
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
-  try {
-    saveSeerrFixture(db);
-    const user = seedAliceWithMissingItem(db);
-    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
-      started.resolve();
-      await finish.promise;
-      return { id: 1, status: 2, requests: [{ id: 90, requestedBy: { id: 501 } }] };
-    });
-    const syncing = service.runSeerrRequestSync();
-    await started.promise;
-    db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1 });
-    finish.resolve();
-    await syncing;
-    assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
-  } finally {
-    finish.resolve();
-    cleanup();
-  }
+  t.after(() => { finish.resolve(); cleanup(); });
+  saveSeerrFixture(db);
+  const user = seedAliceWithMissingItem(db);
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
+    started.resolve();
+    await finish.promise;
+    return { id: 1, status: 2, requests: [{ id: 90, requestedBy: { id: 501 } }] };
+  });
+  const syncing = service.runSeerrRequestSync();
+  await started.promise;
+  db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1 });
+  finish.resolve();
+  await syncing;
+  assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
 });
 
 test("opting out after linking prevents a later title from caching stale terminal state", async (t) => {
@@ -1414,31 +1406,27 @@ test("opting out after linking prevents a later title from caching stale termina
   const service = createSeerrService(db);
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
-  try {
-    saveSeerrFixture(db, { autoImportPlexUsers: false });
-    const user = seedEnabledAlice(db);
-    db.upsertWatchlistItem(user.id, missingItem("movie-1", "A missing"));
-    db.upsertWatchlistItem(user.id, missingItem("movie-2", "Z existing"));
-    mockAliceSeerrAccount(t, db);
-    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (tmdbId: number) => {
-      if (tmdbId === 1) return null;
-      started.resolve();
-      await finish.promise;
-      return { id: 2, status: 2, requests: [{ id: 90, requestedBy: { id: 501 } }] };
-    });
-    t.mock.method(SeerrIntegration.prototype, "createRequest", async () => ({ id: 42 }));
-    const syncing = service.runSeerrRequestSync();
-    await started.promise;
-    assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 501);
-    db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1 });
-    finish.resolve();
-    await syncing;
-    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "created");
-    assert.equal(db.getSeerrRequestState(user.id, "movie-2"), null);
-  } finally {
-    finish.resolve();
-    cleanup();
-  }
+  t.after(() => { finish.resolve(); cleanup(); });
+  saveSeerrFixture(db, { autoImportPlexUsers: false });
+  const user = seedEnabledAlice(db);
+  db.upsertWatchlistItem(user.id, missingItem("movie-1", "A missing"));
+  db.upsertWatchlistItem(user.id, missingItem("movie-2", "Z existing"));
+  mockAliceSeerrAccount(t, db);
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (tmdbId: number) => {
+    if (tmdbId === 1) return null;
+    started.resolve();
+    await finish.promise;
+    return { id: 2, status: 2, requests: [{ id: 90, requestedBy: { id: 501 } }] };
+  });
+  t.mock.method(SeerrIntegration.prototype, "createRequest", async () => ({ id: 42 }));
+  const syncing = service.runSeerrRequestSync();
+  await started.promise;
+  assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 501);
+  db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1 });
+  finish.resolve();
+  await syncing;
+  assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "created");
+  assert.equal(db.getSeerrRequestState(user.id, "movie-2"), null);
 });
 
 test("a stale automatic lookup does not erase a newer manual request after automatic opt-out", async (t) => {
@@ -1446,34 +1434,30 @@ test("a stale automatic lookup does not erase a newer manual request after autom
   const service = createSeerrService(db);
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
-  try {
-    saveSeerrFixture(db);
-    const user = seedEnabledAlice(db);
-    db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
-    db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
-    let lookups = 0;
-    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
-      if (++lookups === 1) {
-        started.resolve();
-        await finish.promise;
-      }
-      return null;
-    });
-    const created = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => ({ id: 42 }));
-    const syncing = service.runSeerrRequestSync();
-    await started.promise;
-    db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: false });
-    const manual = await service.triggerManualSeerrRequest(user.id, "movie-1");
-    assert.equal(manual.outcome, "created");
-    finish.resolve();
-    await syncing;
-    assert.equal(created.mock.callCount(), 1);
-    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "created");
-    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, 42);
-  } finally {
-    finish.resolve();
-    cleanup();
-  }
+  t.after(() => { finish.resolve(); cleanup(); });
+  saveSeerrFixture(db);
+  const user = seedEnabledAlice(db);
+  db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
+  db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
+  let lookups = 0;
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
+    if (++lookups === 1) {
+      started.resolve();
+      await finish.promise;
+    }
+    return null;
+  });
+  const created = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => ({ id: 42 }));
+  const syncing = service.runSeerrRequestSync();
+  await started.promise;
+  db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: false });
+  const manual = await service.triggerManualSeerrRequest(user.id, "movie-1");
+  assert.equal(manual.outcome, "created");
+  finish.resolve();
+  await syncing;
+  assert.equal(created.mock.callCount(), 1);
+  assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "created");
+  assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, 42);
 });
 
 test("a stale mapping lookup failure cannot overwrite a newer manual request", async (t) => {
@@ -1561,33 +1545,29 @@ test("removal of a skipped state during linking does not discard the pending tit
   const service = createSeerrService(db);
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
-  try {
-    saveSeerrFixture(db, { autoImportPlexUsers: false });
-    const user = seedEnabledAlice(db);
-    const item = missingItem("movie-1", "Missing");
-    db.upsertWatchlistItem(user.id, item);
-    db.upsertSeerrRequestState({ userId: user.id, plexItemId: item.plexItemId, outcome: "skipped_unlinked_user" });
-    let lookups = 0;
-    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
-      if (++lookups === 1) {
-        started.resolve();
-        await finish.promise;
-      }
-      return null;
-    });
-    const created = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => ({ id: 42 }));
-    const syncing = service.runSeerrRequestSync({ mode: "items", userId: user.id, items: [item], triggeredBy: "rss" });
-    await started.promise;
-    db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
-    db.deleteSkippedUnlinkedSeerrRequestStatesForUser(user.id);
-    finish.resolve();
-    await syncing;
-    assert.equal(created.mock.callCount(), 1);
-    assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.outcome, "created");
-  } finally {
-    finish.resolve();
-    cleanup();
-  }
+  t.after(() => { finish.resolve(); cleanup(); });
+  saveSeerrFixture(db, { autoImportPlexUsers: false });
+  const user = seedEnabledAlice(db);
+  const item = missingItem("movie-1", "Missing");
+  db.upsertWatchlistItem(user.id, item);
+  db.upsertSeerrRequestState({ userId: user.id, plexItemId: item.plexItemId, outcome: "skipped_unlinked_user" });
+  let lookups = 0;
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
+    if (++lookups === 1) {
+      started.resolve();
+      await finish.promise;
+    }
+    return null;
+  });
+  const created = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => ({ id: 42 }));
+  const syncing = service.runSeerrRequestSync({ mode: "items", userId: user.id, items: [item], triggeredBy: "rss" });
+  await started.promise;
+  db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
+  db.deleteSkippedUnlinkedSeerrRequestStatesForUser(user.id);
+  finish.resolve();
+  await syncing;
+  assert.equal(created.mock.callCount(), 1);
+  assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.outcome, "created");
 });
 
 test("queued missing-ID work cannot overwrite a newer request for corrected Plex metadata", async (t) => {
@@ -1629,7 +1609,7 @@ test("a grouped title requests against the selected owner's Plex watchlist ident
   const requests: Array<{ id: number; requester: number }> = [];
   t.mock.method(SeerrIntegration.prototype, "importPlexUser", async (id: string) => {
     imports.push(id);
-    remoteUsers.push({ id: 502, plexId: 12, plexUsername: "bob", username: null, displayName: null, email: "" });
+    remoteUsers.push(seerrAccount(502, "bob", 12));
   });
   t.mock.method(SeerrIntegration.prototype, "createRequest", async (id: number, _type: string, requester: number) => {
     requests.push({ id, requester });
@@ -1758,7 +1738,7 @@ test("linking a user for another title never attributes someone else's existing 
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => remoteUsers);
   mockPlexAccount(t);
   t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => {
-    remoteUsers.push({ id: 501, plexId: 11, plexUsername: "alice", username: null, displayName: null, email: "" });
+    remoteUsers.push(seerrAccount(501, "alice", 11));
   });
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (id: number) => {
     if (id === 1) return { id: 1, status: 2, requests: [{ id: 90, requestedBy: { id: 500 } }] };
@@ -1890,7 +1870,7 @@ test("ambiguous owner metadata prevents automatic and manual Seerr requests or i
     return null;
   });
   importUser.mock.mockImplementation(async () => {
-    users.push({ id: 501, plexId: 11, plexUsername: "alice", username: null, displayName: null, email: "" });
+    users.push(seerrAccount(501, "alice", 11));
   });
   createRequest.mock.mockImplementation(async () => ({ id: 92 }));
   await service.runSeerrRequestSync();
@@ -1910,6 +1890,12 @@ test("ambiguous owner metadata prevents automatic and manual Seerr requests or i
   db.upsertWatchlistItem(alice.id, incomplete);
   db.upsertWatchlistItem(alice.id, { ...corrected, matchedRatingKey: null });
   assert.equal(db.getWatchlistItem(alice.id, corrected.plexItemId)?.matchedRatingKey, "123");
+  db.upsertWatchlistItem(alice.id, incomplete);
+  const bobCorrection = { ...corrected, matchedRatingKey: null, guids: ["tmdb://99"] };
+  db.upsertWatchlistItem(bob.id, bobCorrection);
+  assert.ok(db.hasConflictingWatchlistIdentity(bobCorrection));
+  assert.equal(db.hasAvailableWatchlistAlias(bob.id, bobCorrection), false);
+  db.deleteWatchlistItem(bob.id, bobCorrection.plexItemId);
   db.upsertWatchlistItem(alice.id, incomplete);
   db.upsertWatchlistItem(alice.id, { ...corrected, matchedRatingKey: null, guids: ["tmdb://99"] });
   assert.equal(db.getWatchlistItem(alice.id, corrected.plexItemId)?.matchedRatingKey, null);

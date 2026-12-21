@@ -271,6 +271,9 @@ function knownTmdbIdSql(plexItemIdSql: string): string {
         FROM watchlist_cache w
         JOIN json_each(CASE WHEN json_valid(w.raw_payload) THEN w.raw_payload ELSE '{}' END, '$.guids') g
         WHERE lower(w.plex_item_id) = lower(${plexItemIdSql}) AND g.type = 'text'
+        UNION ALL
+        SELECT json_extract(CASE WHEN json_valid(raw_payload) THEN raw_payload ELSE '{}' END, '$.lastKnownTmdbId')
+        FROM watchlist_cache WHERE lower(plex_item_id) = lower(${plexItemIdSql})
       ) WHERE id_text GLOB '[0-9]*' AND CAST(id_text AS INTEGER) BETWEEN 1 AND 9007199254740991
     )
   )`;

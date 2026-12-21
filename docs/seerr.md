@@ -65,10 +65,9 @@ Each Hubarr user can be linked to a Seerr user. The link is stored in
 1. Verified numeric Plex account ID, when known
 2. Exact `plexUsername` match (case-insensitive)
 
-Local-only Seerr accounts require a manual mapping. Hubarr refreshes legacy
-automatic mappings once and stores verified Plex IDs for future matching.
-Unverified accounts remain unlinked for retry. The dedicated service account
-is excluded from automatic matching. Username-only matches require a unique Seerr account and Plex verification.
+Local-only and ambiguous accounts require manual mapping. Hubarr refreshes
+legacy mappings and stores verified Plex IDs. Username-only matches require
+current Plex verification. The service account is excluded.
 
 ### Manual override
 
@@ -80,11 +79,9 @@ In the Users edit modal, when Seerr is enabled a **Seerr** tab appears with:
 The modal uses the normal **Save Changes** button to persist both user settings
 and Seerr mapping changes.
 
-Confirmed manual mappings override automatic matches. Changing the Seerr
-connection or API key, or re-enabling Seerr, requires reconfirming positive
-manual mappings because account IDs are instance-specific. Explicit no-user
-choices, request preferences and sync history remain. Cached request state is
-cleared for the new connection.
+Manual mappings override automatic matches. Changing Seerr credentials, server
+or enablement requires reconfirming manual user IDs. Explicit opt-outs, request
+preferences and history remain; cached request state is cleared.
 
 When a saved mapping becomes linked, Hubarr clears stale
 `skipped_unlinked_user` request states for that Hubarr user. This lets the

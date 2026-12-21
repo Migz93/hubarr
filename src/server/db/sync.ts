@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import type { DashboardResponse, RecentlyAddedItem, SyncRun, SyncRunActivity } from "../../shared/types.js";
 import type { Logger } from "../logger.js";
+import { extractTmdbIds } from "../integrations/seerr.js";
 import { buildGuidMergePlan, mergeRawPayloadGuids, preferredWatchlistRequestAlias, watchlistRequestAlias, type WatchlistRequestAlias } from "./guid-dedupe.js";
 import { listSeerrRequestedPlexItemIds } from "./seerr.js";
 import { calculateHistoryRetentionEvents, getAppSettings } from "./settings.js";
@@ -268,6 +269,9 @@ export function buildDashboard(db: Database.Database): DashboardResponse {
     }
   }
 
+  for (const [id, item] of grouped) {
+    if (extractTmdbIds(Array.from(itemGuids.get(id) ?? [])).length > 1) item.plexAvailable = false;
+  }
   const mergeInto = buildGuidMergePlan(itemGuids, itemTypes);
 
   for (const [sourceId, targetId] of mergeInto) {

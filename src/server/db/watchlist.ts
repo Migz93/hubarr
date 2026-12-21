@@ -184,6 +184,10 @@ function buildMergedWatchlistGroups(
 
   const groupsByRoot = new Map<string, BaseWatchlistItemGroup>();
   for (const item of itemsById.values()) {
+    if (extractTmdbIds(Array.from(itemGuids.get(item.plexItemId) ?? [])).length > 1) {
+      item.plexAvailable = false;
+      item.matchedRatingKey = null;
+    }
     const root = mergeInto.get(item.plexItemId) ?? item.plexItemId;
     const existing = groupsByRoot.get(root);
     if (!existing) {
@@ -431,8 +435,9 @@ export function hasConflictingWatchlistIdentity(db: Database.Database, item: Wat
   for (const row of rows) {
     if (row.type !== item.type) return true;
     try {
-      const payload = JSON.parse(row.rawPayload) as Partial<WatchlistItem>;
+      const payload = JSON.parse(row.rawPayload) as Partial<WatchlistItem> & { lastKnownTmdbId?: number };
       if (Array.isArray(payload.guids)) for (const id of extractTmdbIds(payload.guids)) ids.add(id);
+      if (payload.lastKnownTmdbId) ids.add(payload.lastKnownTmdbId);
     } catch {
       // Unparseable metadata does not establish a conflicting identity.
     }

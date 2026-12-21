@@ -7,17 +7,12 @@ export function mergeRawPayloadGuids(
   rawPayload: string
 ): void {
   try {
-    const payload = JSON.parse(rawPayload) as Partial<WatchlistItem>;
-    if (!Array.isArray(payload.guids) || payload.guids.length === 0) {
-      return;
-    }
-
+    const payload = JSON.parse(rawPayload) as Partial<WatchlistItem> & { lastKnownTmdbId?: number };
     const existing = itemGuids.get(plexItemId) ?? new Set<string>();
-    for (const guid of payload.guids) {
-      if (typeof guid === "string" && guid.length > 0) {
-        existing.add(guid.toLowerCase());
-      }
+    for (const guid of Array.isArray(payload.guids) ? payload.guids : []) {
+      if (typeof guid === "string" && guid.length > 0) existing.add(guid.toLowerCase());
     }
+    if (payload.lastKnownTmdbId) existing.add(`tmdb://${payload.lastKnownTmdbId}`);
 
     if (existing.size > 0) {
       itemGuids.set(plexItemId, existing);
