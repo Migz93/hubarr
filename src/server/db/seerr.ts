@@ -186,6 +186,23 @@ function rowToRequestState(row: SeerrRequestStateRow): SeerrRequestState {
   };
 }
 
+// Resolve the type from the canonical Plex ID first, then cached watchlist rows
+// and known aliases. Older records with no known type retain legacy matching.
+function seerrMediaTypeSql(plexItemIdSql: string): string {
+  return `COALESCE(
+    (SELECT media_type FROM media_items WHERE canonical_plex_item_id = lower(${plexItemIdSql})),
+    (SELECT type FROM watchlist_cache WHERE lower(plex_item_id) = lower(${plexItemIdSql}) LIMIT 1),
+    (SELECT mi.media_type
+     FROM media_item_identifiers mii
+     JOIN media_items mi ON mi.id = mii.media_item_id
+     WHERE mii.identifier_value = lower(${plexItemIdSql}) LIMIT 1)
+  )`;
+}
+
+function compatibleSeerrMediaTypes(targetIdSql: string, stateIdSql: string): string {
+  return `COALESCE(${seerrMediaTypeSql(targetIdSql)} = ${seerrMediaTypeSql(stateIdSql)}, 1)`;
+}
+
 function findEquivalentSeerrRequestStateId(
   db: Database.Database,
   userId: number,
@@ -195,7 +212,8 @@ function findEquivalentSeerrRequestStateId(
   const normalizedPlexItemId = normalizeIdentifierValue(plexItemId);
   const tmdbIdentifier = tmdbId ? `tmdb://${tmdbId}` : null;
   const row = db.prepare(`
-    WITH target_media AS (
+    WITH target_item(plex_item_id) AS (VALUES (?)),
+    target_media AS (
       SELECT id
       FROM media_items
       WHERE canonical_plex_item_id = ?
@@ -230,12 +248,14 @@ function findEquivalentSeerrRequestStateId(
           WHERE ti.identifier_value = 'tmdb://' || s.tmdb_id
         )
       )
+      AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "s.plex_item_id")}
     ORDER BY
       CASE WHEN lower(s.plex_item_id) = ? THEN 0 ELSE 1 END,
       s.updated_at DESC,
       s.id DESC
     LIMIT 1
   `).get(
+    normalizedPlexItemId,
     normalizedPlexItemId,
     normalizedPlexItemId,
     tmdbIdentifier,
@@ -295,7 +315,8 @@ export function listSeerrRequestStatesForItem(
   const normalizedPlexItemId = normalizeIdentifierValue(plexItemId);
   const rows = db
     .prepare(`
-      WITH target_media AS (
+      WITH target_item(plex_item_id) AS (VALUES (?)),
+      target_media AS (
         SELECT id
         FROM media_items
         WHERE canonical_plex_item_id = ?
@@ -315,16 +336,17 @@ export function listSeerrRequestStatesForItem(
       )
       SELECT DISTINCT s.*
       FROM seerr_request_state s
-      WHERE lower(s.plex_item_id) = ?
+      WHERE (lower(s.plex_item_id) = ?
          OR lower(s.plex_item_id) IN (SELECT identifier_value FROM target_identifiers)
          OR EXISTS (
            SELECT 1
            FROM target_identifiers ti
            WHERE ti.identifier_value = 'tmdb://' || s.tmdb_id
-         )
+         ))
+        AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "s.plex_item_id")}
       ORDER BY s.updated_at DESC, s.id DESC
     `)
-    .all(normalizedPlexItemId, normalizedPlexItemId, normalizedPlexItemId) as SeerrRequestStateRow[];
+    .all(normalizedPlexItemId, normalizedPlexItemId, normalizedPlexItemId, normalizedPlexItemId) as SeerrRequestStateRow[];
 
   const latestByUser = new Map<number, SeerrRequestStateRow>();
   for (const row of rows) {
@@ -395,6 +417,7 @@ export function listSeerrRequestedPlexItemIds(
       SELECT 1
       FROM seerr_request_state s
       WHERE s.outcome IN (${outcomeSql})
+        AND ${compatibleSeerrMediaTypes("ii.plex_item_id", "s.plex_item_id")}
         AND (
           lower(s.plex_item_id) = ii.plex_item_id
           OR lower(s.plex_item_id) IN (
@@ -501,7 +524,8 @@ export function deleteSeerrRequestState(
 ): void {
   const normalizedPlexItemId = normalizeIdentifierValue(plexItemId);
   db.prepare(`
-    WITH target_media AS (
+    WITH target_item(plex_item_id) AS (VALUES (?)),
+    target_media AS (
       SELECT id
       FROM media_items
       WHERE canonical_plex_item_id = ?
@@ -530,5 +554,6 @@ export function deleteSeerrRequestState(
           WHERE ti.identifier_value = 'tmdb://' || seerr_request_state.tmdb_id
         )
       )
-  `).run(normalizedPlexItemId, normalizedPlexItemId, userId, normalizedPlexItemId);
+      AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "seerr_request_state.plex_item_id")}
+  `).run(normalizedPlexItemId, normalizedPlexItemId, normalizedPlexItemId, userId, normalizedPlexItemId);
 }

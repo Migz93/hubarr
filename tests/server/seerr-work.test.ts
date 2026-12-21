@@ -1511,7 +1511,16 @@ test("an available movie cannot suppress importing for a show with the same TMDB
     assert.deepEqual(requests, [{ tmdbId: 21, mediaType: "show", requester: 501 }]);
     const run = db.getSyncRunWithItems(db.listSyncRuns(1)[0].id);
     assert.ok(run?.items.some((item) => item.action === "seerr.request.existing" && (item.details as { plexItemId?: string } | null)?.plexItemId === "movie-21"));
+    assert.equal(db.getSeerrRequestState(user.id, "movie-21")?.outcome, "already_available");
     assert.equal(db.getSeerrRequestState(user.id, "show-21")?.outcome, "created");
+    db.upsertSeerrRequestState({ userId: user.id, plexItemId: "show-21", tmdbId: 21, outcome: "failed" });
+    assert.equal(db.getSeerrRequestState(user.id, "movie-21")?.outcome, "already_available");
+    assert.equal(db.listSeerrRequestStatesForItem("movie-21")[0]?.outcome, "already_available");
+    assert.equal(db.listSeerrRequestStatesForItem("show-21")[0]?.outcome, "failed");
+    assert.deepEqual(db.listSeerrRequestedPlexItemIds(["movie-21", "show-21"]), new Set(["movie-21"]));
+    db.deleteSeerrRequestState(user.id, "show-21");
+    assert.equal(db.getSeerrRequestState(user.id, "movie-21")?.outcome, "already_available");
+    assert.equal(db.getSeerrRequestState(user.id, "show-21"), null);
   } finally {
     cleanup();
   }
