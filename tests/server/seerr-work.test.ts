@@ -1234,6 +1234,16 @@ test("Seerr is rechecked before importing an account for a title requested durin
     assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "already_requested");
     assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, null);
     assert.equal(imported.mock.callCount(), 0);
+    db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1 });
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
+    db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: null });
+    await service.runSeerrRequestSync();
+    db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: false });
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
+    db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: null });
+    await service.runSeerrRequestSync();
+    db.updateSeerrSettings({ autoRequestEnabled: false });
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
   } finally {
     cleanup();
   }
@@ -1543,12 +1553,16 @@ test("a title removed during final status lookup does not suppress later request
       autoRequestEnabled: true, mappingRefreshRequired: false, autoImportPlexUsers: true,
       useServiceAccount: false, serviceAccountSeerrUserId: null
     });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
+    db.upsertUsers([
+      { plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null },
+      { plexUserId: "other-uuid", username: "bob", displayName: "Bob", avatarUrl: null }
+    ]);
+    const [user, other] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
     db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "A removed"));
     db.upsertWatchlistItem(user.id, missingItem("movie-2", "Z still missing"));
+    db.upsertSeerrRequestState({ userId: other.id, plexItemId: "movie-2", tmdbId: 2, outcome: "already_requested" });
     let firstLookups = 0;
     t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (tmdbId: number) => {
       if (tmdbId === 1 && ++firstLookups === 2) {
@@ -1566,6 +1580,7 @@ test("a title removed during final status lookup does not suppress later request
     assert.deepEqual(requests, [2]);
     assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
     assert.equal(db.getSeerrRequestState(user.id, "movie-2")?.outcome, "created");
+    assert.equal(db.getSeerrRequestState(other.id, "movie-2"), null);
   } finally {
     cleanup();
   }

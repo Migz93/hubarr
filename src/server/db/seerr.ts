@@ -112,6 +112,11 @@ export function upsertSeerrUserLink(db: Database.Database, input: UpsertSeerrUse
   );
 
   const { autoRequestEnabled: globalAutoRequestEnabled } = getSeerrSettings(db);
+  const autoRequestEnabled = autoRequestEnabledOverride ?? globalAutoRequestEnabled;
+  if ((manual === NO_SEERR_USER_SELECTED && existing?.manualSeerrUserId !== manual) ||
+      (!autoRequestEnabled && (existing?.autoRequestEnabled ?? globalAutoRequestEnabled))) {
+    clearUnlinkedTerminalObservationsForUser(db, input.userId);
+  }
   return {
     userId: input.userId,
     manualSeerrUserId: manual,
@@ -119,7 +124,7 @@ export function upsertSeerrUserLink(db: Database.Database, input: UpsertSeerrUse
     effectiveSeerrUserId,
     mappingStatus,
     autoRequestEnabledOverride,
-    autoRequestEnabled: autoRequestEnabledOverride ?? globalAutoRequestEnabled
+    autoRequestEnabled
   };
 }
 
@@ -153,6 +158,35 @@ export function deleteSeerrUserLink(db: Database.Database, userId: number): void
 // ---------------------------------------------------------------------------
 
 const SEERR_PRESENT_OUTCOMES = ["created", "already_requested", "already_available", "added_directly"];
+
+// Unlinked owners observe remote title state without owning the request.
+// Discard those observations when the owner will no longer refresh them.
+export function clearUnlinkedTerminalObservationsForUser(db: Database.Database, userId: number): void {
+  db.prepare(`
+    DELETE FROM seerr_request_state
+    WHERE user_id = ? AND effective_seerr_user_id IS NULL
+      AND outcome IN ('already_requested', 'already_available', 'added_directly')
+  `).run(userId);
+}
+
+export function clearUnlinkedTerminalObservationsForGlobalDisable(db: Database.Database): void {
+  db.prepare(`
+    DELETE FROM seerr_request_state
+    WHERE effective_seerr_user_id IS NULL
+      AND outcome IN ('already_requested', 'already_available', 'added_directly')
+      AND user_id NOT IN (SELECT user_id FROM seerr_user_links WHERE auto_request_enabled = 1)
+  `).run();
+}
+
+export function clearUnlinkedTerminalObservationsForItem(db: Database.Database, plexItemId: string): void {
+  const remove = db.prepare("DELETE FROM seerr_request_state WHERE id = ?");
+  for (const state of listSeerrRequestStatesForItem(db, plexItemId)) {
+    if (state.effectiveSeerrUserId === null && SEERR_PRESENT_OUTCOMES.includes(state.outcome ?? "")) {
+      remove.run(state.id);
+    }
+  }
+}
+
 
 interface SeerrRequestStateRow {
   id: number;

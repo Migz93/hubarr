@@ -495,8 +495,10 @@ export class HubarrDatabase {
 
   updateSeerrSettings(patch: Partial<SeerrStoredSettings>): void {
     this.db.transaction(() => {
+      const wasAutoRequestEnabled = this.getSeerrSettings().autoRequestEnabled;
       settingsRepo.updateSeerrSettings(this.db, patch);
       if (patch.mappingRefreshRequired) seerrRepo.invalidateSeerrConnectionState(this.db);
+      else if (wasAutoRequestEnabled && patch.autoRequestEnabled === false) seerrRepo.clearUnlinkedTerminalObservationsForGlobalDisable(this.db);
     })();
   }
 
@@ -513,7 +515,7 @@ export class HubarrDatabase {
   }
 
   upsertSeerrUserLink(input: UpsertSeerrUserLinkInput): SeerrUserLink {
-    return seerrRepo.upsertSeerrUserLink(this.db, input);
+    return this.db.transaction(() => seerrRepo.upsertSeerrUserLink(this.db, input))();
   }
 
   deleteSeerrUserLink(userId: number): void {
@@ -546,6 +548,10 @@ export class HubarrDatabase {
 
   upsertSeerrRequestState(input: UpsertSeerrRequestStateInput): SeerrRequestState {
     return seerrRepo.upsertSeerrRequestState(this.db, input);
+  }
+
+  clearUnlinkedTerminalObservationsForItem(plexItemId: string): void {
+    seerrRepo.clearUnlinkedTerminalObservationsForItem(this.db, plexItemId);
   }
 
   deleteSeerrRequestState(userId: number, plexItemId: string): void {

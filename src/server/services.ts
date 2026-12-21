@@ -3890,7 +3890,9 @@ export class HubarrServices {
         continue;
       }
 
-      // Item is requestable in Seerr — clear any stale cached state
+      // Item is requestable in Seerr — clear stale cached observations by
+      // unlinked owners as well as this user's prior state.
+      this.db.clearUnlinkedTerminalObservationsForItem(item.plexItemId);
       this.db.deleteSeerrRequestState(friend.id, item.plexItemId);
 
       if (!requestEnabled) continue;
