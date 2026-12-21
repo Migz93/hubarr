@@ -135,7 +135,10 @@ The job can run with three scopes:
 | `user` | Manual user sync | Checks the synced user only |
 | `items` | RSS sync | Checks only newly processed missing RSS items for the affected user |
 
-Request sync work includes tracked users with effective automatic requests enabled and either a Seerr mapping or eligibility for automatic Plex user import.
+Request sync work includes tracked users with effective automatic requests enabled.
+Hubarr can resolve an existing Seerr mapping even if new account imports are
+disabled. After a connection change, request sync refreshes automatic mappings
+before using the new Seerr connection.
 
 `processSeerrRequestsForUser(friend, missingItems, runId)` is called by the
 Seerr job after the watchlist/RSS source has persisted the missing items. Seerr
@@ -161,8 +164,8 @@ Request sync refreshes cached Seerr state for eligible users as it processes mis
 The Watchlists and Dashboard item modals show per-user Seerr badges. A **Request**
 or **Retry** button calls `POST /api/watchlists/request`, which invokes
 `checkAndRequest()` directly for linked users and updates the stored state for
-that user+item. Eligible unlinked users with automatic Plex import enabled
-use the same queued import and request flow as the Seerr Request Sync job,
+that user+item. Eligible unlinked users use the same queued mapping and
+optional import flow as the Seerr Request Sync job,
 including a History entry.
 
 ---

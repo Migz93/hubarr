@@ -309,6 +309,7 @@ export interface SeerrStoredSettings {
   apiKey: string;
   autoRequestEnabled: boolean;
   autoImportPlexUsers: boolean;
+  mappingRefreshRequired?: boolean;
   useServiceAccount: boolean;
   serviceAccountSeerrUserId: number | null;
 }
@@ -319,6 +320,7 @@ const defaultSeerrSettings: SeerrStoredSettings = {
   apiKey: "",
   autoRequestEnabled: false,
   autoImportPlexUsers: false,
+  mappingRefreshRequired: false,
   useServiceAccount: false,
   serviceAccountSeerrUserId: null
 };
@@ -330,8 +332,8 @@ function readStoredSeerrSettings(db: Database.Database): SeerrStoredSettings {
 }
 
 export function getSeerrSettings(db: Database.Database): SeerrConfiguration {
-  const { enabled, baseUrl, autoRequestEnabled, autoImportPlexUsers, useServiceAccount, serviceAccountSeerrUserId } = readStoredSeerrSettings(db);
-  return { enabled, baseUrl, autoRequestEnabled, autoImportPlexUsers, useServiceAccount, serviceAccountSeerrUserId };
+  const { enabled, baseUrl, autoRequestEnabled, autoImportPlexUsers, mappingRefreshRequired, useServiceAccount, serviceAccountSeerrUserId } = readStoredSeerrSettings(db);
+  return { enabled, baseUrl, autoRequestEnabled, autoImportPlexUsers, mappingRefreshRequired, useServiceAccount, serviceAccountSeerrUserId };
 }
 
 export function getSeerrApiKey(db: Database.Database): string {

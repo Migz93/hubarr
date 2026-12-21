@@ -1643,6 +1643,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       res.status(409).json({ error: "Seerr settings changed during validation. Reload Settings and try again." });
       return;
     }
+    if (baseUrl !== current.baseUrl || patch.apiKey !== undefined || (enabled && !current.enabled)) {
+      patch.mappingRefreshRequired = true;
+    }
     db.updateSeerrSettings(patch);
     if (patch.serviceAccountSeerrUserId) {
       logger.info("Seerr service account reconciled on settings save", { seerrUserId: patch.serviceAccountSeerrUserId });

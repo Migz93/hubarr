@@ -475,8 +475,12 @@ export class HubarrDatabase {
   getSeerrSettingsView() {
     const settings = this.getSeerrSettings();
     return {
-      ...settings,
+      enabled: settings.enabled,
       baseUrl: parseConnectionUrl(settings.baseUrl) ? settings.baseUrl : "",
+      autoRequestEnabled: settings.autoRequestEnabled,
+      autoImportPlexUsers: settings.autoImportPlexUsers,
+      useServiceAccount: settings.useServiceAccount,
+      serviceAccountSeerrUserId: settings.serviceAccountSeerrUserId,
       apiKeyConfigured: settingsRepo.credentialConfigured(() => this.getSeerrApiKey())
     };
   }
