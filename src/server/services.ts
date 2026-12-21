@@ -76,7 +76,8 @@ function isCustomCollectionSort(sortOrder: CollectionSortOrder): boolean {
 }
 
 type SeerrRequestSyncScope =
-  | { mode: "all"; triggeredBy: "manual" | "full" | "settings" }
+  | { mode: "all"; triggeredBy: "manual" | "full" }
+  | { mode: "all"; triggeredBy: "settings"; settingsRevision: string | null; connectionChanged: boolean }
   | { mode: "user"; userId: number; triggeredBy: "user" }
   | { mode: "items"; userId: number; items: WatchlistItem[]; triggeredBy: "rss" };
 
@@ -3384,16 +3385,19 @@ export class HubarrServices {
       }
 
       if (scope.triggeredBy === "settings") {
-        const revision = this.db.getSeerrSettingsRevision();
-        try {
-          const users = await this.buildSeerrIntegration(connection.baseUrl, connection.apiKey).getUsers();
-          if (this.db.getSeerrSettingsRevision() === revision) await this.syncSeerrUserMappings(users);
-        } catch (err) {
-          this.logger.warn("Seerr auto-match sync failed after settings update", {
-            message: err instanceof Error ? err.message : String(err)
-          });
+        if (this.db.getSeerrSettingsRevision() === scope.settingsRevision) {
+          try {
+            const users = await this.buildSeerrIntegration(connection.baseUrl, connection.apiKey).getUsers();
+            if (this.db.getSeerrSettingsRevision() === scope.settingsRevision) {
+              await this.syncSeerrUserMappings(users, !scope.connectionChanged);
+            }
+          } catch (err) {
+            this.logger.warn("Seerr auto-match sync failed after settings update", {
+              message: err instanceof Error ? err.message : String(err)
+            });
+          }
         }
-        if (this.db.getSeerrSettingsRevision() !== revision) {
+        if (this.db.getSeerrSettingsRevision() !== scope.settingsRevision) {
           this.db.completeSyncRun(runId, "success", "Seerr settings changed during user matching.", null, "no_changes");
           this.db.saveJobRunState("seerr-request-sync", {
             lastRunAt: new Date().toISOString(),
@@ -3478,26 +3482,43 @@ export class HubarrServices {
    * Updates auto_matched_seerr_user_id and recomputes effective IDs.
    * Manual overrides are always preserved.
    */
-  async syncSeerrUserMappings(seerrUsers: SeerrUser[]): Promise<void> {
+  private async syncSeerrUserMappings(seerrUsers: SeerrUser[], sameConnection: boolean): Promise<void> {
     const users = this.db.listUsers();
+    const revision = this.db.getSeerrSettingsRevision();
 
     for (const user of users) {
-      const match = SeerrIntegration.autoMatchUser(seerrUsers, user.username);
+      let match = SeerrIntegration.autoMatchUser(seerrUsers, user.username);
       const existing = this.db.getSeerrUserLink(user.id);
+      const previousMatch = seerrUsers.find((entry) => entry.id === existing?.autoMatchedSeerrUserId);
+      if (previousMatch?.plexId && match?.id !== previousMatch.id) {
+        // An import can link an account by numeric ID even if Seerr's username
+        // is stale. Revalidate that identity before replacing the mapping.
+        try {
+          const plexId = await this.getPlexIntegration().resolveSeerrImportPlexId(user);
+          match = seerrUsers.find((entry) => entry.plexId === Number(plexId)) ?? match;
+        } catch (err) {
+          this.logger.warn("Could not revalidate Seerr user's Plex account ID", {
+            userId: user.id,
+            error: err instanceof Error ? err.message : String(err)
+          });
+          if (sameConnection) match = previousMatch;
+        }
+      }
 
-      // Only update auto-match; never overwrite a manual override
+      if (this.db.getSeerrSettingsRevision() !== revision) return;
+      if (this.db.getUser(user.id)?.username !== user.username) continue;
+      // Only update auto-match; preserve manual and per-user request preferences,
+      // including edits made while revalidating a Plex account.
       this.db.upsertSeerrUserLink({
         userId: user.id,
-        autoMatchedSeerrUserId: match?.id ?? null,
-        manualSeerrUserId: existing?.manualSeerrUserId ?? null,
-        autoRequestEnabledOverride: existing?.autoRequestEnabledOverride ?? null
+        autoMatchedSeerrUserId: match?.id ?? null
       });
 
       this.logger.info("Seerr user auto-match updated", {
         userId: user.id,
         displayName: user.displayName,
         autoMatchedSeerrUserId: match?.id ?? null,
-        matchedVia: match ? (match.plexUsername?.toLowerCase() === user.username.toLowerCase() ? "plexUsername" : "username") : null
+        matchedVia: match ? (match.plexUsername?.toLowerCase() === user.username.toLowerCase() ? "plexUsername" : "usernameOrPlexId") : null
       });
     }
   }
@@ -3772,6 +3793,16 @@ export class HubarrServices {
         executionSeerrUserId = seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
           ? seerrSettings.serviceAccountSeerrUserId
           : requesterSeerrUserId;
+      }
+
+      // Settings and user mappings can change during any of the API reads above.
+      // Recheck eligibility immediately before every request write.
+      const currentLink = this.db.getSeerrUserLink(friend.id);
+      const currentUser = this.db.getUser(friend.id);
+      if (this.db.getSeerrSettingsRevision() !== settingsRevision ||
+          !currentLink?.autoRequestEnabled || currentLink.effectiveSeerrUserId !== requesterSeerrUserId ||
+          currentUser?.username !== friend.username || (!currentUser.enabled && !this.db.getAppSettings().trackAllUsers)) {
+        return;
       }
 
       // Auto-request is enabled — create the request

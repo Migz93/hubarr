@@ -299,6 +299,17 @@ test("automatic Seerr import targets a single Plex account and respects mappings
     assert.equal(db.getSeerrUserLink(userId("retry"))?.effectiveSeerrUserId, 504);
     assert.equal(db.getSeerrRequestState(userId("retry"), "movie-6")?.outcome, "created");
     assert.equal(requests.at(-1)?.requester, "504");
+
+    // Saving another setting on the same connection must retain the account
+    // linked by numeric ID, even when automatic importing is disabled.
+    db.updateSeerrSettings({ autoImportPlexUsers: false });
+    await service.runSeerrRequestSync({
+      mode: "all",
+      triggeredBy: "settings",
+      settingsRevision: db.getSeerrSettingsRevision(),
+      connectionChanged: false
+    });
+    assert.equal(db.getSeerrUserLink(userId("existing"))?.effectiveSeerrUserId, 501);
   } finally {
     cleanup();
   }
@@ -336,6 +347,44 @@ test("Seerr automatic import rechecks opt-outs after the existing-user lookup", 
     assert.equal(request.mock.callCount(), 0);
     assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, null);
     assert.equal(db.getSeerrUserLink(user.id)?.manualSeerrUserId, -1);
+  } finally {
+    cleanup();
+  }
+});
+
+
+test("Seerr rechecks an automatic request opt-out between titles for a newly linked user", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: true, useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
+      { id: 501, plexUsername: "alice", username: null, displayName: null, email: "" }
+    ]);
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (tmdbId: number) => {
+      if (tmdbId === 2) db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: false });
+      return null;
+    });
+    const requestedIds: number[] = [];
+    t.mock.method(SeerrIntegration.prototype, "createRequest", async (tmdbId: number) => {
+      requestedIds.push(tmdbId);
+      return { id: tmdbId };
+    });
+    await service.runSeerrRequestSync({
+      mode: "items", userId: user.id, triggeredBy: "rss",
+      items: [missingItem("movie-1", "First"), missingItem("movie-2", "Second")]
+    });
+    assert.deepEqual(requestedIds, [1]);
+    assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 501);
+    assert.equal(db.getSeerrUserLink(user.id)?.autoRequestEnabled, false);
   } finally {
     cleanup();
   }

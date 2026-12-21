@@ -1651,7 +1651,12 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     // Queue user matching with request processing so a stale user list cannot
     // overwrite a mapping created by an in-flight import.
     if (validatedSeerr) {
-      void work.track(services.runSeerrRequestSync({ mode: "all", triggeredBy: "settings" }).catch((err) => {
+      void work.track(services.runSeerrRequestSync({
+        mode: "all",
+        triggeredBy: "settings",
+        settingsRevision: db.getSeerrSettingsRevision(),
+        connectionChanged: !current.enabled || baseUrl !== current.baseUrl || patch.apiKey !== undefined
+      }).catch((err) => {
         logger.warn("Seerr request sync failed after settings save", {
           message: err instanceof Error ? err.message : String(err)
         });
