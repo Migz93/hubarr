@@ -3395,6 +3395,10 @@ export class HubarrServices {
         }
         if (this.db.getSeerrSettingsRevision() !== revision) {
           this.db.completeSyncRun(runId, "success", "Seerr settings changed during user matching.", null, "no_changes");
+          this.db.saveJobRunState("seerr-request-sync", {
+            lastRunAt: new Date().toISOString(),
+            lastRunStatus: "success"
+          });
           return;
         }
       }
@@ -3500,7 +3504,6 @@ export class HubarrServices {
 
   private async resolveSeerrMappingForRequest(
     friend: UserRecord,
-    missingItems: WatchlistItem[],
     runId: number,
     seerr: SeerrIntegration
   ): Promise<void> {
@@ -3517,35 +3520,26 @@ export class HubarrServices {
     };
 
     if (!canResolve()) return;
-    let match = SeerrIntegration.autoMatchUser(await seerr.getUsers(), friend.username);
+    const existingUsers = await seerr.getUsers();
+    let match = SeerrIntegration.autoMatchUser(existingUsers, friend.username);
     let imported = false;
     if (!canResolve()) return;
 
     if (!match) {
-      // Import only when at least one missing title is actually requestable in Seerr.
-      let needsRequest = false;
-      for (const item of missingItems) {
-        const tmdbId = extractTmdbId(item.guids ?? []);
-        if (!tmdbId) continue;
-        const media = item.type === "movie" ? await seerr.getMovieStatus(tmdbId) : await seerr.getTvStatus(tmdbId);
-        if (!seerr.evaluateMediaInfo(media, 0)) {
-          needsRequest = true;
-          break;
-        }
-      }
-      if (!needsRequest || !canResolve()) return;
-
       const plexId = await this.getPlexIntegration().resolveSeerrImportPlexId(friend);
       if (!canResolve()) return;
-      await seerr.importPlexUser(plexId);
+      match = existingUsers.find((user) => user.plexId === Number(plexId)) ?? null;
+      if (!match) {
+        await seerr.importPlexUser(plexId);
 
-      // Seerr can refresh or import an account without returning it in createdUsers.
-      // Fetch the current users and verify the exact Plex identity before linking.
-      const users = await seerr.getUsers();
-      match = users.find((user) => user.plexId === Number(plexId)) ??
-        users.find((user) => user.plexId == null &&
-          user.plexUsername?.trim().toLowerCase() === friend.username.trim().toLowerCase()) ?? null;
-      imported = true;
+        // Seerr can refresh or import an account without returning it in createdUsers.
+        // Fetch the current users and verify the exact Plex identity before linking.
+        const users = await seerr.getUsers();
+        match = users.find((user) => user.plexId === Number(plexId)) ??
+          users.find((user) => user.plexId == null &&
+            user.plexUsername?.trim().toLowerCase() === friend.username.trim().toLowerCase()) ?? null;
+        imported = true;
+      }
     }
 
     if (!canResolve()) return;
@@ -3575,47 +3569,15 @@ export class HubarrServices {
     options: SeerrRequestProcessingOptions,
     seerrSettings: SeerrStoredSettings
   ): Promise<void> {
-    let link = this.db.getSeerrUserLink(friend.id);
-    let autoRequest = link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled;
+    const link = this.db.getSeerrUserLink(friend.id);
+    const autoRequest = link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled;
+    const canImport = seerrSettings.autoImportPlexUsers && autoRequest && link?.manualSeerrUserId == null;
+    const settingsRevision = this.db.getSeerrSettingsRevision();
     const seerr = new SeerrIntegration(
       { baseUrl: seerrSettings.baseUrl, apiKey: seerrSettings.apiKey },
       this.logger
     );
-
-    if (seerrSettings.autoImportPlexUsers && autoRequest &&
-        !link?.effectiveSeerrUserId && link?.manualSeerrUserId == null) {
-      const settingsRevision = this.db.getSeerrSettingsRevision();
-      try {
-        await this.resolveSeerrMappingForRequest(friend, missingItems, runId, seerr);
-      } catch (err) {
-        const error = `Seerr user import failed: ${err instanceof Error ? err.message : String(err)}`;
-        this.logger.warn("Seerr user import failed", { userId: friend.id, error });
-        for (const item of missingItems) {
-          this.db.upsertSeerrRequestState({
-            userId: friend.id,
-            plexItemId: item.plexItemId,
-            outcome: "failed",
-            lastError: error
-          });
-          this.db.addSyncRunItem(runId, "seerr.request.failed", "error", {
-            userId: friend.id,
-            displayName: friend.displayName,
-            plexItemId: item.plexItemId,
-            title: item.title,
-            type: item.type,
-            reason: "user_import_failed",
-            error
-          }, friend.id);
-        }
-        return;
-      }
-      if (this.db.getSeerrSettingsRevision() !== settingsRevision) return;
-      link = this.db.getSeerrUserLink(friend.id);
-      autoRequest = link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled;
-      if (!autoRequest) return;
-    }
-
-    if (!link && !seerrSettings.autoImportPlexUsers) return;
+    if (!link && !canImport) return;
 
     if (options.requireAutoRequest && !autoRequest) {
       this.logger.debug("Seerr request sync skipped for user — auto-request is disabled", {
@@ -3628,7 +3590,7 @@ export class HubarrServices {
       return;
     }
 
-    if (!link?.effectiveSeerrUserId) {
+    if (!link?.effectiveSeerrUserId && !canImport) {
       // Only record skipped state when auto-request is on — otherwise it's noise
       if (autoRequest) {
         for (const item of missingItems) {
@@ -3656,10 +3618,11 @@ export class HubarrServices {
       return;
     }
 
-    const requesterSeerrUserId = link.effectiveSeerrUserId;
-    const executionSeerrUserId = seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
+    let requesterSeerrUserId = link?.effectiveSeerrUserId ?? null;
+    let executionSeerrUserId = requesterSeerrUserId && seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
       ? seerrSettings.serviceAccountSeerrUserId
       : requesterSeerrUserId;
+    let mappingError: string | null = null;
 
     for (const item of missingItems) {
       const tmdbId = extractTmdbId(item.guids ?? []);
@@ -3731,7 +3694,7 @@ export class HubarrServices {
         continue;
       }
 
-      const evaluation = seerr.evaluateMediaInfo(mediaInfo, requesterSeerrUserId);
+      const evaluation = seerr.evaluateMediaInfo(mediaInfo, requesterSeerrUserId ?? 0);
 
       if (evaluation) {
         // Item is already known to Seerr — update cached state and move on
@@ -3766,6 +3729,50 @@ export class HubarrServices {
       this.db.deleteSeerrRequestState(friend.id, item.plexItemId);
 
       if (!autoRequest) continue;
+
+      // Resolve the mapping only when we have a title that can be requested.
+      if (!requesterSeerrUserId) {
+        if (this.db.getSeerrSettingsRevision() !== settingsRevision) return;
+        if (!mappingError) {
+          try {
+            await this.resolveSeerrMappingForRequest(friend, runId, seerr);
+          } catch (err) {
+            mappingError = `Seerr user import failed: ${err instanceof Error ? err.message : String(err)}`;
+            this.logger.warn("Seerr user import failed", { userId: friend.id, error: mappingError });
+          }
+        }
+        if (this.db.getSeerrSettingsRevision() !== settingsRevision) return;
+        const currentLink = this.db.getSeerrUserLink(friend.id);
+        if (!(currentLink?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled) ||
+            (currentLink?.mappingStatus === "manual" && !currentLink.effectiveSeerrUserId)) return;
+
+        if (mappingError) {
+          this.db.upsertSeerrRequestState({
+            userId: friend.id,
+            plexItemId: item.plexItemId,
+            tmdbId,
+            outcome: "failed",
+            lastError: mappingError
+          });
+          this.db.addSyncRunItem(runId, "seerr.request.failed", "error", {
+            userId: friend.id,
+            displayName: friend.displayName,
+            plexItemId: item.plexItemId,
+            title: item.title,
+            type: item.type,
+            tmdbId,
+            reason: "user_import_failed",
+            error: mappingError
+          }, friend.id);
+          continue;
+        }
+
+        requesterSeerrUserId = currentLink?.effectiveSeerrUserId ?? null;
+        if (!requesterSeerrUserId) return;
+        executionSeerrUserId = seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
+          ? seerrSettings.serviceAccountSeerrUserId
+          : requesterSeerrUserId;
+      }
 
       // Auto-request is enabled — create the request
       try {

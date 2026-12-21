@@ -190,7 +190,7 @@ test("automatic Seerr import targets a single Plex account and respects mappings
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   const seerrUsers = [
-    { id: 501, plexUsername: "existing", plexId: 12 },
+    { id: 501, plexUsername: "previous-username", plexId: 12 },
     { id: 502, plexUsername: "manual-account", plexId: 42 }
   ];
   const imports: string[][] = [];
@@ -207,6 +207,7 @@ test("automatic Seerr import targets a single Plex account and respects mappings
       return new Response(`<MediaContainer>
         <User id="11" username="alice"><Server machineIdentifier="test-server" /></User>
         <User id="99" username="alice"><Server machineIdentifier="another-server" /></User>
+        <User id="12" username="existing"><Server machineIdentifier="test-server" /></User>
         <User id="13" username="retry"><Server machineIdentifier="test-server" /></User>
       </MediaContainer>`);
     }
@@ -228,6 +229,7 @@ test("automatic Seerr import targets a single Plex account and respects mappings
     }
     if (url.pathname.startsWith("/api/v1/movie/")) {
       const id = Number(url.pathname.split("/").at(-1));
+      if (id === 90) return new Response(null, { status: 500 });
       return Response.json(seen.has(id) || id === 7 ? { mediaInfo: { id, status: 5 } } : {});
     }
     if (url.pathname === "/api/v1/request") {
@@ -263,6 +265,7 @@ test("automatic Seerr import targets a single Plex account and respects mappings
       if (name === "missingids") item.guids = [];
       db.upsertWatchlistItem(userId(name), item);
     }
+    db.upsertWatchlistItem(userId("alice"), missingItem("movie-90", "A broken status lookup"));
     db.upsertSeerrUserLink({ userId: userId("manual"), manualSeerrUserId: 502 });
     db.upsertSeerrUserLink({ userId: userId("disabled"), autoRequestEnabledOverride: false });
     db.upsertSeerrUserLink({ userId: userId("unlinked"), manualSeerrUserId: -1 });
@@ -280,6 +283,7 @@ test("automatic Seerr import targets a single Plex account and respects mappings
     assert.equal(db.getSeerrUserLink(userId("unlinked"))?.manualSeerrUserId, -1);
     assert.equal(db.getSeerrUserLink(userId("retry")), null);
     assert.equal(db.getSeerrRequestState(userId("alice"), "old-item"), null);
+    assert.match(db.getSeerrRequestState(userId("alice"), "movie-90")?.lastError ?? "", /HTTP 500/);
     assert.match(db.getSeerrRequestState(userId("retry"), "movie-6")?.lastError ?? "", /Seerr user import failed.*HTTP 500/);
     const run = db.getSyncRunWithItems(db.listSyncRuns(1)[0].id);
     assert.ok(run?.items.some((item) => item.action === "seerr.request.failed" && item.status === "error"));
@@ -315,6 +319,7 @@ test("Seerr automatic import rechecks opt-outs after the existing-user lookup", 
     db.updateUser(user.id, { enabled: true });
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: true });
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
     t.mock.method(SeerrIntegration.prototype, "getUsers", async () => {
       db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1, autoRequestEnabledOverride: false });
       return [{ id: 501, plexUsername: "alice", username: null, displayName: null, email: "" }];
