@@ -177,6 +177,17 @@ test("integration routes return connection metadata and recover from unreadable 
   await request(`/api/users/${watchlistUser.id}/seerr`, "PATCH", { manualSeerrUserId: null });
   assert.equal((await request(stateRoute)).data[0].canResolveMapping, true);
   assert.ok((await eligibility()).data.eligibleUserIds.includes(watchlistUser.id));
+  const metadataItem = {
+    plexItemId: "movie-fixture", title: "Fixture", type: "movie" as const, year: 2026,
+    releaseDate: null, thumb: null, guids: [], discoverKey: "movie-fixture",
+    source: "graphql" as const, addedAt: "2026-05-01T00:00:00.000Z", matchedRatingKey: null
+  };
+  db.upsertWatchlistItem(watchlistUser.id, metadataItem);
+  db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: metadataItem.plexItemId, outcome: "skipped_missing_ids" });
+  assert.equal((await eligibility()).data.states[0].outcome, "skipped_missing_ids");
+  db.upsertWatchlistItem(watchlistUser.id, { ...metadataItem, guids: ["tmdb://42"] });
+  assert.deepEqual((await eligibility()).data.states, []);
+  assert.ok((await eligibility()).data.eligibleUserIds.includes(watchlistUser.id));
 
   const mappingRoute = `/api/users/${watchlistUser.id}/seerr`;
   const originalLink = (await request(mappingRoute)).data;

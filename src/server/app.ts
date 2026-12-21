@@ -20,7 +20,7 @@ import { createSessionId } from "./auth.js";
 import { LOG_LEVELS, type LogLevel, type RuntimeConfig } from "./config.js";
 import { HubarrDatabase } from "./db/index.js";
 import { PlexIntegration } from "./integrations/plex.js";
-import { SeerrHttpError } from "./integrations/seerr.js";
+import { SeerrHttpError, extractTmdbId } from "./integrations/seerr.js";
 import { JobScheduler } from "./job-scheduler.js";
 import { Logger } from "./logger.js";
 import { createGlobalRateLimiter, createSignInRateLimiter } from "./rate-limit.js";
@@ -1840,9 +1840,13 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       const link = db.getSeerrUserLink(userId);
       return link?.manualSeerrUserId == null || Boolean(link.effectiveSeerrUserId);
     };
-    const states = db.listSeerrRequestStatesForItem(plexItemId).map((state) => ({
-      ...state, canResolveMapping: mappingAllowsRequest(state.userId)
-    }));
+    const states = db.listSeerrRequestStatesForItem(plexItemId).filter((state) => {
+      if (state.outcome !== "skipped_missing_ids") return true;
+      const item = db.getWatchlistItems(state.userId).find((entry) => entry.plexItemId === plexItemId);
+      // A prior sync can have skipped an item before Plex supplied the ID.
+      // Keep that stale skip from suppressing the now-valid manual action.
+      return !item || !extractTmdbId(item.guids ?? []);
+    }).map((state) => ({ ...state, canResolveMapping: mappingAllowsRequest(state.userId) }));
     if (req.query.includeEligibility === "true") {
       const eligibleUserIds = db.listUsers().filter((user) => mappingAllowsRequest(user.id)).map((user) => user.id);
       res.json({ states, eligibleUserIds });
