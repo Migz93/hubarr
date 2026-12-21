@@ -1988,13 +1988,21 @@ test("an unresolved mapping does not erase a previously confirmed Seerr request"
       userId: user.id, plexItemId: item.plexItemId, tmdbId: 42, seerrRequestId: 90, seerrMediaId: 420,
       outcome: "created", effectiveSeerrUserId: 501, executionSeerrUserId: 502
     });
-    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => ({
-      id: 420, status: 2, requests: [{ id: 90, requestedBy: { id: 501 } }]
-    }));
+    let statusAvailable = false;
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
+      if (!statusAvailable) throw new Error("Temporary status failure");
+      return { id: 420, status: 2, requests: [{ id: 90, requestedBy: { id: 501 } }] };
+    });
     const importUser = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => assert.fail("Unexpected import"));
     const list = t.mock.method(db, "getWatchlistItems");
     await service.runSeerrRequestSync();
-    assert.equal(list.mock.callCount(), 1);
+    assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.seerrRequestId, 90);
+    assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.outcome, "created");
+    const failedRun = db.getSyncRunWithItems(db.listSyncRuns(1)[0].id);
+    assert.ok(failedRun?.items.some((entry) => entry.action === "seerr.request.failed"));
+    statusAvailable = true;
+    await service.runSeerrRequestSync();
+    assert.equal(list.mock.callCount(), 2);
     assert.equal(importUser.mock.callCount(), 0);
     db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: false });
     const state = db.getSeerrRequestState(user.id, item.plexItemId);

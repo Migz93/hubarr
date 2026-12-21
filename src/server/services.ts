@@ -3827,15 +3827,23 @@ export class HubarrServices {
         tmdbId,
         error
       });
-      this.db.upsertSeerrRequestState({
-        userId: friend.id,
-        plexItemId: item.plexItemId,
-        tmdbId,
-        outcome: "failed",
-        lastError: error,
-        effectiveSeerrUserId: requesterSeerrUserId,
-        executionSeerrUserId
-      });
+      const previous = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+      const confirmed = previous?.tmdbId === tmdbId && previous.seerrRequestId != null &&
+        previous.effectiveSeerrUserId != null &&
+        ["created", "already_requested", "already_available"].includes(previous.outcome ?? "");
+      // A failed read is not evidence that a confirmed remote request is gone.
+      // Keep its attribution available while recording the error in History.
+      if (!confirmed) {
+        this.db.upsertSeerrRequestState({
+          userId: friend.id,
+          plexItemId: item.plexItemId,
+          tmdbId,
+          outcome: "failed",
+          lastError: error,
+          effectiveSeerrUserId: requesterSeerrUserId,
+          executionSeerrUserId
+        });
+      }
       this.db.addSyncRunItem(runId, "seerr.request.failed", "error", {
         userId: friend.id,
         displayName: friend.displayName,
