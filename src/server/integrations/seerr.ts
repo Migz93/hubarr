@@ -35,7 +35,7 @@ interface SeerrUserResponse {
   username?: string | null;
   displayName?: string | null;
   plexUsername?: string | null;
-  plexId?: number | null;
+  plexId?: number | string | null;
   avatar?: string | null;
 }
 
@@ -196,6 +196,7 @@ export class SeerrIntegration {
   async getUsers(take = 100, skip = 0): Promise<SeerrUser[]> {
     const users: SeerrUser[] = [];
     const seenIds = new Set<number>();
+    const seenPlexIds = new Set<number>();
     const appendPage = (data: SeerrUsersListResponse) => {
       if (!Array.isArray(data?.results)) throw new Error("Seerr returned an invalid user list.");
       for (const user of data.results) {
@@ -203,13 +204,22 @@ export class SeerrIntegration {
           throw new Error("Seerr returned an invalid or duplicate user identity.");
         }
         seenIds.add(user.id);
+        const rawPlexId = user.plexId;
+        const plexId = rawPlexId == null ? null :
+          (typeof rawPlexId === "string" && /^[1-9][0-9]*$/.test(rawPlexId) ? Number(rawPlexId) : rawPlexId);
+        if (plexId !== null) {
+          if (typeof plexId !== "number" || !Number.isSafeInteger(plexId) || plexId <= 0 || seenPlexIds.has(plexId)) {
+            throw new Error("Seerr returned an invalid or duplicate Plex account identity.");
+          }
+          seenPlexIds.add(plexId);
+        }
         users.push({
           id: user.id,
           email: user.email ?? "",
           username: user.username ?? null,
           displayName: user.displayName ?? null,
           plexUsername: user.plexUsername ?? null,
-          plexId: user.plexId ?? null
+          plexId
         });
       }
     };

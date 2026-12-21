@@ -236,7 +236,9 @@ test("automatic Seerr import targets a single Plex account and respects mappings
       </MediaContainer>`);
     }
     assert.equal(url.hostname, "seerr.test");
-    if (url.pathname === "/api/v1/user") return Response.json({ results: seerrUsers });
+    if (url.pathname === "/api/v1/user") return Response.json({
+      results: seerrUsers.map((user) => user.plexId === 12 ? { ...user, plexId: "12" } : user)
+    });
     if (url.pathname === "/api/v1/user/import-from-plex") {
       const { plexIds } = await request.json() as { plexIds: string[] };
       imports.push(plexIds);
@@ -1414,7 +1416,7 @@ test("malformed Seerr user-list pages stop targeted import until a complete list
   const { db, cleanup } = createTestDatabase();
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
-  let mode: "invalid-first" | "invalid-later" | "changed-pagination" | "complete" = "invalid-first";
+  let mode: "invalid-first" | "invalid-later" | "changed-pagination" | "invalid-plex-id" | "complete" = "invalid-first";
   let imported = false;
   t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => "11");
   t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
@@ -1422,6 +1424,7 @@ test("malformed Seerr user-list pages stop targeted import until a complete list
     if (url.pathname === "/api/v1/movie/1") return Response.json({ id: 1 });
     assert.equal(url.pathname, "/api/v1/user");
     if (mode === "invalid-first") return Response.json({ error: "Incomplete list" });
+    if (mode === "invalid-plex-id") return Response.json({ results: [{ id: 500, plexId: "11x" }] });
     if (mode === "invalid-later" || mode === "changed-pagination") {
       if (url.searchParams.get("skip") === "0") return Response.json({
         results: [{ id: 500, plexUsername: "other", plexId: 22 }], pageInfo: { pages: 2, results: 2 }
@@ -1463,6 +1466,10 @@ test("malformed Seerr user-list pages stop targeted import until a complete list
     await service.runSeerrRequestSync();
     assert.deepEqual(imports, []);
     assert.match(db.getSeerrRequestState(user.id, "movie-1")?.lastError ?? "", /pagination changed/);
+    mode = "invalid-plex-id";
+    await service.runSeerrRequestSync();
+    assert.deepEqual(imports, []);
+    assert.match(db.getSeerrRequestState(user.id, "movie-1")?.lastError ?? "", /invalid or duplicate Plex account identity/);
     mode = "complete";
     await service.runSeerrRequestSync();
     assert.deepEqual(imports, ["11"]);
