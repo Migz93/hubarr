@@ -575,6 +575,32 @@ test("queued manual Seerr import reloads watchlist eligibility and reports only 
     proceed.resolve();
     await active;
     await disabledResult;
+    db.upsertSeerrUserLink({ userId: bob.id, manualSeerrUserId: null });
+    started = Promise.withResolvers<void>();
+    proceed = Promise.withResolvers<void>();
+    active = blockQueue();
+    await started.promise;
+    const switched = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
+    const switchedResult = assert.rejects(switched, /connection changed before the queued manual request/i);
+    db.updateSeerrSettings({ baseUrl: "http://replacement-seerr.test", mappingRefreshRequired: true });
+    proceed.resolve();
+    await active;
+    await switchedResult;
+
+    // Even the preliminary mapping-only refresh is bound to the connection
+    // accepted by the manual action.
+    db.updateSeerrSettings({ mappingRefreshRequired: false });
+    started = Promise.withResolvers<void>();
+    proceed = Promise.withResolvers<void>();
+    active = blockQueue();
+    await started.promise;
+    db.updateSeerrSettings({ mappingRefreshRequired: true });
+    const pendingRefresh = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
+    const refreshResult = assert.rejects(pendingRefresh, /connection changed before the queued manual request/i);
+    db.updateSeerrSettings({ baseUrl: "http://another-seerr.test", mappingRefreshRequired: true });
+    proceed.resolve();
+    await active;
+    await refreshResult;
     assert.equal(createRequest.mock.callCount(), 0);
   } finally {
     proceed.resolve();
@@ -925,8 +951,18 @@ test("manual-only Seerr requests retry identity verification without importing n
 
     seerrUsers = [];
     db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: null });
-    await assert.rejects(service.triggerManualSeerrRequest(user.id, "movie-1"), /No Seerr request was attempted/);
+    const failed = await service.triggerManualSeerrRequest(user.id, "movie-1");
+    assert.equal(failed.outcome, "failed");
+    assert.match(failed.error ?? "", /No matching Seerr user found/);
+    // Failed is the state rendered as Retry in the watchlist item modal.
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "failed");
     assert.deepEqual(requests, [501]);
+
+    seerrUsers = [{ id: 502, plexId: 11, plexUsername: "previous-name", username: null, displayName: null, email: "" }];
+    const retried = await service.triggerManualSeerrRequest(user.id, "movie-1");
+    assert.equal(retried.outcome, "created");
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "created");
+    assert.deepEqual(requests, [501, 502]);
     assert.equal(imported.mock.callCount(), 0);
   } finally {
     cleanup();

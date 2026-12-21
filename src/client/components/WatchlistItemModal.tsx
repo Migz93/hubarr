@@ -174,7 +174,10 @@ export function WatchlistItemModal({
     setRequestingFor(userId);
     setRequestError(null);
     try {
-      await apiPost("/api/watchlists/request", { userId, plexItemId: item.plexItemId });
+      const result = await apiPost<{ outcome: string; error?: string }>("/api/watchlists/request", {
+        userId, plexItemId: item.plexItemId
+      });
+      if (result.outcome === "failed") setRequestError(result.error ?? "Seerr request failed.");
     } catch (err) {
       setRequestError(err instanceof Error ? err.message : "Request failed.");
       setRequestingFor(null);
