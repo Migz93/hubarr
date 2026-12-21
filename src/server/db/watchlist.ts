@@ -274,17 +274,23 @@ export function deleteWatchlistItem(db: Database.Database, userId: number, plexI
   })();
 }
 
-function invalidateCorrectedWatchlistIdentity(
+function reconcileWatchlistIdentity(
   db: Database.Database,
   userId: number,
   item: WatchlistItem,
   previous: WatchlistItem | null
-): boolean {
-  if (!previous) return false;
-  const previousTmdbIds = extractTmdbIds(previous.guids ?? []);
-  const tmdbIds = extractTmdbIds(item.guids ?? []);
-  const changed = previous.type !== item.type || previousTmdbIds.length > 1 || tmdbIds.length > 1 ||
-    previousTmdbIds[0] !== tmdbIds[0];
+): { changed: boolean; rawPayload: string } {
+  const previousIds = extractTmdbIds(previous?.guids ?? []);
+  const ids = extractTmdbIds(item.guids ?? []);
+  let previousId = previousIds[0];
+  if (previous && previousIds.length === 0) {
+    const row = db.prepare(`SELECT json_extract(CASE WHEN json_valid(raw_payload) THEN raw_payload ELSE '{}' END, '$.lastKnownTmdbId') AS tmdbId
+      FROM watchlist_cache WHERE user_id = ? AND plex_item_id = ?`).get(userId, item.plexItemId) as { tmdbId: number | null } | undefined;
+    if (row?.tmdbId) previousId = row.tmdbId;
+  }
+  const changed = Boolean(previous && (previous.type !== item.type || previousIds.length > 1 || ids.length > 1 ||
+    (previousId && ids.length === 1 && previousId !== ids[0])));
+  const lastKnownTmdbId = !changed && ids.length === 0 ? previousId : undefined;
   if (changed) {
     db.prepare("DELETE FROM seerr_request_state WHERE user_id = ? AND plex_item_id = ?").run(userId, item.plexItemId);
     // A corrected identity must not retain a prior provider alias. Current
@@ -295,13 +301,13 @@ function invalidateCorrectedWatchlistIdentity(
         AND identifier_value <> ?
     `).run(normalizeIdentifierValue(item.plexItemId), normalizeIdentifierValue(item.plexItemId));
   }
-  return changed;
+  return { changed, rawPayload: JSON.stringify({ ...item, lastKnownTmdbId }) };
 }
 
 export function upsertWatchlistItem(db: Database.Database, userId: number, item: WatchlistItem): void {
   const discoverKey = item.discoverKey ?? null;
   db.transaction(() => {
-    const identityChanged = invalidateCorrectedWatchlistIdentity(db, userId, item, getWatchlistItem(db, userId, item.plexItemId));
+    const { changed, rawPayload } = reconcileWatchlistIdentity(db, userId, item, getWatchlistItem(db, userId, item.plexItemId));
     upsertMediaItemIdentifiers(db, item);
     db.prepare(`
       INSERT INTO watchlist_cache (
@@ -322,7 +328,7 @@ export function upsertWatchlistItem(db: Database.Database, userId: number, item:
           WHEN added_at = '2001-01-01T00:00:00.000Z' THEN excluded.added_at
           ELSE added_at
         END
-    `).run({ userId, ...item, rawPayload: JSON.stringify(item), discoverKey, identityChanged: Number(identityChanged) });
+    `).run({ userId, ...item, rawPayload, discoverKey, identityChanged: Number(changed) });
   })();
 }
 
@@ -337,16 +343,14 @@ export function replaceWatchlistItems(db: Database.Database, userId: number, ite
 
   db.transaction(() => {
     const previous = new Map(getWatchlistItems(db, userId).map((item) => [item.plexItemId, item]));
-    for (const item of items) {
+    const rows = items.map((item) => {
       const oldItem = previous.get(item.plexItemId) ?? null;
-      if (invalidateCorrectedWatchlistIdentity(db, userId, item, oldItem) || !oldItem) {
-        upsertMediaItemIdentifiers(db, item);
-      }
-    }
+      const { changed, rawPayload } = reconcileWatchlistIdentity(db, userId, item, oldItem);
+      if (changed || !oldItem) upsertMediaItemIdentifiers(db, item);
+      return { userId, ...item, rawPayload, discoverKey: item.discoverKey ?? null };
+    });
     del.run(userId);
-    for (const item of items) {
-      insert.run({ userId, ...item, rawPayload: JSON.stringify(item), discoverKey: item.discoverKey ?? null });
-    }
+    for (const row of rows) insert.run(row);
     clearUntrackedSeerrObservations(db, userId);
   })();
 }
