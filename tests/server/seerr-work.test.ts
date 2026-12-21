@@ -1622,3 +1622,44 @@ test("an in-flight existing-title lookup cannot restore an opted-out unlinked us
     cleanup();
   }
 });
+
+test("opting out after linking prevents a later title from caching stale terminal state", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: false, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    db.upsertWatchlistItem(user.id, missingItem("movie-1", "A missing"));
+    db.upsertWatchlistItem(user.id, missingItem("movie-2", "Z existing"));
+    t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
+      { id: 501, plexUsername: "alice", plexId: null, username: null, displayName: null, email: "" }
+    ]);
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (tmdbId: number) => {
+      if (tmdbId === 1) return null;
+      started.resolve();
+      await finish.promise;
+      return { id: 2, status: 2, requests: [{ id: 90, requestedBy: { id: 501 } }] };
+    });
+    t.mock.method(SeerrIntegration.prototype, "createRequest", async () => ({ id: 42 }));
+    const syncing = service.runSeerrRequestSync();
+    await started.promise;
+    assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 501);
+    db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1 });
+    finish.resolve();
+    await syncing;
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "created");
+    assert.equal(db.getSeerrRequestState(user.id, "movie-2"), null);
+  } finally {
+    finish.resolve();
+    cleanup();
+  }
+});

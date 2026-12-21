@@ -3776,18 +3776,17 @@ export class HubarrServices {
     let mappingAttempted = false;
 
     const recordExisting = (item: WatchlistItem, tmdbId: number, evaluation: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>) => {
-      let cacheObservation = true;
-      if (!requesterSeerrUserId) {
-        const currentLink = this.db.getSeerrUserLink(friend.id);
-        const currentUser = this.db.getUser(friend.id);
-        const currentAutoRequest = currentLink?.autoRequestEnabledOverride ?? this.db.getSeerrSettings().autoRequestEnabled;
-        if (currentLink?.manualSeerrUserId != null || currentUser?.username !== friend.username ||
-            (!currentUser.enabled && !this.db.getAppSettings().trackAllUsers) ||
-            (!options.manualRequest && !currentAutoRequest)) return;
-        // A manual-only unlinked observation has no automatic refresh path.
-        // Return the live outcome via History without blocking future requests.
-        cacheObservation = currentAutoRequest;
-      }
+      const currentLink = this.db.getSeerrUserLink(friend.id);
+      const currentUser = this.db.getUser(friend.id);
+      const currentAutoRequest = currentLink?.autoRequestEnabledOverride ?? this.db.getSeerrSettings().autoRequestEnabled;
+      if ((currentLink?.effectiveSeerrUserId ?? null) !== requesterSeerrUserId ||
+          (!requesterSeerrUserId && currentLink?.manualSeerrUserId != null) ||
+          currentUser?.username !== friend.username ||
+          (!currentUser.enabled && !this.db.getAppSettings().trackAllUsers) ||
+          (!options.manualRequest && !currentAutoRequest)) return;
+      // A manual-only unlinked observation has no automatic refresh path.
+      // Return the live outcome via History without blocking future requests.
+      const cacheObservation = Boolean(requesterSeerrUserId) || currentAutoRequest;
       let stateChanged = false;
       if (cacheObservation) {
         const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
