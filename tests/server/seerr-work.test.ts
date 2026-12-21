@@ -1053,3 +1053,42 @@ test("queued newly linked and direct manual requests share one Seerr submission 
     cleanup();
   }
 });
+
+test("a completed manual request retains its Seerr outcome if Plex availability changes during submission", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
+    { id: 501, plexUsername: "alice", username: null, displayName: null, email: "" }
+  ]);
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
+
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: false, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    const item = missingItem("movie-1", "Missing");
+    db.upsertWatchlistItem(user.id, item);
+
+    const createRequest = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => {
+      // The write was already submitted when the library scan and preference
+      // change happened. Its accepted result still belongs to this instance.
+      db.upsertWatchlistItem(user.id, { ...item, matchedRatingKey: "rating-key" });
+      db.updateSeerrSettings({ autoRequestEnabled: false });
+      return { id: 42, media: { id: 600 } };
+    });
+    const result = await service.triggerManualSeerrRequest(user.id, item.plexItemId);
+    assert.equal(createRequest.mock.callCount(), 1);
+    assert.equal(result.outcome, "created");
+    assert.equal(result.seerrRequestId, 42);
+    assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.seerrRequestId, 42);
+    assert.ok(db.getSyncRunWithItems(db.listSyncRuns(1)[0].id)?.items.some((entry) => entry.action === "seerr.request.created"));
+  } finally {
+    cleanup();
+  }
+});

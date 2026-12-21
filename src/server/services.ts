@@ -3580,6 +3580,12 @@ export class HubarrServices {
     }
   }
 
+  private isSameRequestConnection(seerrSettings: SeerrStoredSettings, plexRevision: string | null): boolean {
+    const current = this.db.getSeerrSettings();
+    return current.baseUrl === seerrSettings.baseUrl && current.mappingRefreshId === seerrSettings.mappingRefreshId &&
+      this.db.getPlexSettingsRevision() === plexRevision;
+  }
+
   private isCurrentMissingSeerrItem(userId: number, item: WatchlistItem): boolean {
     const current = this.db.getWatchlistItems(userId).find((entry) => entry.plexItemId === item.plexItemId);
     return Boolean(current && !current.matchedRatingKey && current.type === item.type &&
@@ -3940,7 +3946,10 @@ export class HubarrServices {
           },
           seerrSettings.mappingRefreshId
         );
-        if (!canSubmit()) return;
+        // Once Seerr completes the submission, retain its outcome even if
+        // watchlist availability or owner preferences changed during the POST.
+        // Only a different connection invalidates the returned state.
+        if (!this.isSameRequestConnection(seerrSettings, plexRevision)) return;
         if (response.outcome === "failed") throw new Error(response.error ?? "Seerr request failed.");
 
         const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
@@ -4048,8 +4057,7 @@ export class HubarrServices {
       const runId = await this.enqueueSeerrRequestSync({
         mode: "item", userId, plexItemId, triggeredBy: "manual", settingsRevision: revision, plexRevision
       });
-      if (revision !== this.db.getSeerrSettingsRevision() || plexRevision !== this.db.getPlexSettingsRevision() ||
-          this.db.getSeerrSettings().mappingRefreshRequired) {
+      if (!this.isSameRequestConnection(seerrSettings, plexRevision)) {
         throw new Error("Integration connection changed during the queued manual request. Check Seerr before retrying.");
       }
       const attempt = this.db.getSyncRunWithItems(runId)?.items.find((entry) =>
@@ -4089,8 +4097,7 @@ export class HubarrServices {
       seerrSettings.mappingRefreshId
     );
 
-    if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired ||
-        this.db.getPlexSettingsRevision() !== plexRevision) {
+    if (!this.isSameRequestConnection(seerrSettings, plexRevision)) {
       throw new Error("Integration connection changed during the request. Check Seerr before retrying.");
     }
     this.db.upsertSeerrRequestState({
