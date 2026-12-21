@@ -1866,7 +1866,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     for (const [userId, selectedId] of Object.entries(ownerItems)) {
       const id = Number(userId);
       if (!Number.isSafeInteger(id) || id <= 0 || typeof selectedId !== "string") continue;
-      const item = db.getWatchlistItems(id).find((entry) => entry.plexItemId === selectedId);
+      const item = db.getWatchlistItem(id, selectedId);
       if (item) selectedItems.set(id, item);
     }
     // Grouped titles may use different Plex IDs for different owners. The
@@ -1889,10 +1889,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     }
     const states = Array.from(latestByUser.values()).filter((state) => {
       if (state.outcome !== "skipped_missing_ids") return true;
-      const items = db.getWatchlistItems(state.userId);
       const item = selectedItems.get(state.userId)
-        ?? items.find((entry) => entry.plexItemId === plexItemId)
-        ?? items.find((entry) => entry.plexItemId === state.plexItemId);
+        ?? db.getWatchlistItem(state.userId, plexItemId)
+        ?? db.getWatchlistItem(state.userId, state.plexItemId);
       // A prior sync can have skipped an item before Plex supplied the ID.
       // Keep that stale skip from suppressing the now-valid manual action.
       return !item || !extractTmdbId(item.guids ?? []);

@@ -90,7 +90,7 @@ type SeerrRequestProcessingOptions = {
 };
 
 type SeerrMappingResolution =
-  | { existing: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>> }
+  | { existing: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>; mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>> }
   | { mediaError: string };
 
 type SeerrRequestWorkItem = { user: UserRecord; items: WatchlistItem[] };
@@ -3595,7 +3595,7 @@ export class HubarrServices {
   }
 
   private getCurrentSeerrItem(userId: number, item: WatchlistItem): WatchlistItem | null {
-    const current = this.db.getWatchlistItems(userId).find((entry) => entry.plexItemId === item.plexItemId);
+    const current = this.db.getWatchlistItem(userId, item.plexItemId);
     return current && current.type === item.type &&
       extractTmdbId(current.guids ?? []) === extractTmdbId(item.guids ?? []) ? current : null;
   }
@@ -3669,7 +3669,7 @@ export class HubarrServices {
         }
         if (!canResolve()) return;
         const existing = seerr.evaluateMediaInfo(mediaInfo, 0);
-        if (existing) return { existing };
+        if (existing) return { existing, mediaInfo };
         // A preference edit during the status lookup must also prevent import.
         const latestSettings = this.db.getSeerrSettings();
         if (!latestSettings.autoImportPlexUsers ||
@@ -3797,24 +3797,31 @@ export class HubarrServices {
         (options.manualRequest || currentAutoRequest);
     };
 
-    const recordExisting = (item: WatchlistItem, tmdbId: number, evaluation: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>) => {
+    const recordExisting = (item: WatchlistItem, tmdbId: number, evaluation: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>, mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>>) => {
       if (!statusOwnerCurrent()) return;
       const currentAutoRequest = this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? this.db.getSeerrSettings().autoRequestEnabled;
       // A manual-only unlinked observation has no automatic refresh path.
       // Return the live outcome via History without blocking future requests.
-      const cacheObservation = Boolean(requesterSeerrUserId) || currentAutoRequest;
+      const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+      const confirmedRequest = !requesterSeerrUserId && previousState?.effectiveSeerrUserId &&
+        previousState.tmdbId === tmdbId && previousState.seerrRequestId != null &&
+        mediaInfo?.requests?.some((request) => request.id === previousState.seerrRequestId &&
+          (request.requestedBy?.id == null || request.requestedBy.id === previousState.effectiveSeerrUserId))
+        ? previousState
+        : null;
+      const cacheObservation = Boolean(requesterSeerrUserId || confirmedRequest) || currentAutoRequest;
+      const seerrRequestId = confirmedRequest?.seerrRequestId ?? evaluation.seerrRequestId;
       let stateChanged = false;
       if (cacheObservation) {
-        const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
         const savedState = this.db.upsertSeerrRequestState({
           userId: friend.id,
           plexItemId: item.plexItemId,
-          seerrRequestId: evaluation.seerrRequestId,
+          seerrRequestId,
           seerrMediaId: evaluation.seerrMediaId,
           tmdbId,
           outcome: evaluation.outcome,
-          effectiveSeerrUserId: requesterSeerrUserId,
-          executionSeerrUserId
+          effectiveSeerrUserId: confirmedRequest?.effectiveSeerrUserId ?? requesterSeerrUserId,
+          executionSeerrUserId: confirmedRequest?.executionSeerrUserId ?? executionSeerrUserId
         });
         stateChanged = this.seerrRequestStateChanged(previousState, savedState);
       } else {
@@ -3828,7 +3835,7 @@ export class HubarrServices {
         type: item.type,
         tmdbId,
         outcome: evaluation.outcome,
-        seerrRequestId: evaluation.seerrRequestId,
+        seerrRequestId,
         seerrMediaId: evaluation.seerrMediaId,
         stateChanged
       }, friend.id);
@@ -3931,7 +3938,7 @@ export class HubarrServices {
       const evaluation = seerr.evaluateMediaInfo(mediaInfo, requesterSeerrUserId ?? 0);
 
       if (evaluation) {
-        recordExisting(item, tmdbId, evaluation);
+        recordExisting(item, tmdbId, evaluation, mediaInfo);
         continue;
       }
 
@@ -3954,7 +3961,7 @@ export class HubarrServices {
               if (!connectionIsCurrent()) return;
               if (statusOwnerCurrent() && this.getCurrentSeerrItem(friend.id, item) &&
                   !this.db.getSeerrRequestState(friend.id, item.plexItemId)) {
-                if ("existing" in resolution) recordExisting(item, tmdbId, resolution.existing);
+                if ("existing" in resolution) recordExisting(item, tmdbId, resolution.existing, resolution.mediaInfo);
                 else recordMediaLookupFailure(item, tmdbId, resolution.mediaError);
               }
               // A title-specific status failure or existing request does not

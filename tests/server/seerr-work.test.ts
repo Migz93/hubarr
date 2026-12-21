@@ -1959,3 +1959,42 @@ test("removed watchlist owners cannot leave unlinked terminal observations block
     cleanup();
   }
 });
+
+test("an unresolved mapping does not erase a previously confirmed Seerr request", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, mappingRefreshRequired: false, autoImportPlexUsers: true,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    const item = missingItem("movie-42", "Previously requested");
+    db.upsertWatchlistItem(user.id, item);
+    db.upsertSeerrRequestState({
+      userId: user.id, plexItemId: item.plexItemId, tmdbId: 42, seerrRequestId: 90, seerrMediaId: 420,
+      outcome: "created", effectiveSeerrUserId: 501, executionSeerrUserId: 502
+    });
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => ({
+      id: 420, status: 2, requests: [{ id: 90, requestedBy: { id: 501 } }]
+    }));
+    const importUser = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => assert.fail("Unexpected import"));
+    const list = t.mock.method(db, "getWatchlistItems");
+    await service.runSeerrRequestSync();
+    assert.equal(list.mock.callCount(), 1);
+    assert.equal(importUser.mock.callCount(), 0);
+    db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: false });
+    const state = db.getSeerrRequestState(user.id, item.plexItemId);
+    assert.equal(state?.outcome, "already_requested");
+    assert.equal(state?.seerrRequestId, 90);
+    assert.equal(state?.effectiveSeerrUserId, 501);
+    assert.equal(state?.executionSeerrUserId, 502);
+    assert.ok(db.listSeerrRequestedPlexItemIds([item.plexItemId]).has(item.plexItemId));
+  } finally {
+    cleanup();
+  }
+});

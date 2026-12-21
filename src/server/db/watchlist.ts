@@ -372,20 +372,31 @@ export function getWatchlistItems(db: Database.Database, userId?: number): Watch
     WatchlistItem & { rawPayload: string }
   >;
 
-  return rows.map(({ rawPayload, ...row }) => {
-    try {
-      const parsed = JSON.parse(rawPayload) as Partial<WatchlistItem>;
-      return {
-        ...row,
-        // guids and releaseDate are stored only in raw_payload — wide/variable-length data not needed for SQL filtering.
-        guids: Array.isArray(parsed.guids) ? parsed.guids : undefined,
-        discoverKey: row.discoverKey,
-        releaseDate: typeof parsed.releaseDate === "string" ? parsed.releaseDate : null
-      };
-    } catch {
-      return row;
-    }
-  });
+  return rows.map(rowToWatchlistItem);
+}
+
+function rowToWatchlistItem({ rawPayload, ...row }: WatchlistItem & { rawPayload: string }): WatchlistItem {
+  try {
+    const parsed = JSON.parse(rawPayload) as Partial<WatchlistItem>;
+    return {
+      ...row,
+      // guids and releaseDate are stored only in raw_payload.
+      guids: Array.isArray(parsed.guids) ? parsed.guids : undefined,
+      discoverKey: row.discoverKey,
+      releaseDate: typeof parsed.releaseDate === "string" ? parsed.releaseDate : null
+    };
+  } catch {
+    return row;
+  }
+}
+
+export function getWatchlistItem(db: Database.Database, userId: number, plexItemId: string): WatchlistItem | null {
+  const row = db.prepare(`
+    SELECT plex_item_id AS plexItemId, title, type, year, thumb, source, added_at AS addedAt,
+           matched_rating_key AS matchedRatingKey, raw_payload AS rawPayload, discover_key AS discoverKey
+    FROM watchlist_cache WHERE user_id = ? AND plex_item_id = ?
+  `).get(userId, plexItemId) as (WatchlistItem & { rawPayload: string }) | undefined;
+  return row ? rowToWatchlistItem(row) : null;
 }
 
 export function getWatchlistGrouped(

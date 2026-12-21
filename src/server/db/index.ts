@@ -277,6 +277,10 @@ export class HubarrDatabase {
     watchlistRepo.replaceWatchlistItems(this.db, userId, items);
   }
 
+  getWatchlistItem(userId: number, plexItemId: string): WatchlistItem | null {
+    return watchlistRepo.getWatchlistItem(this.db, userId, plexItemId);
+  }
+
   getWatchlistItems(userId?: number): WatchlistItem[] {
     return watchlistRepo.getWatchlistItems(this.db, userId);
   }
