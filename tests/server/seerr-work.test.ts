@@ -1116,7 +1116,7 @@ test("Seerr is rechecked before importing an account for a title requested durin
   assert.equal(imported.mock.callCount(), 0);
 });
 
-test("a failed pre-import status lookup does not block later titles for the same user", async (t) => {
+test("pre-import status failure preserves later titles", async (t) => {
   const { db, service } = createSeerrFixture(t);
   let imported = false;
   let firstLookups = 0;
@@ -1148,7 +1148,7 @@ test("a failed pre-import status lookup does not block later titles for the same
   assert.equal(db.getSeerrRequestState(user.id, "movie-2")?.outcome, "created");
 });
 
-test("a Seerr 404 for a movie or show cannot cause an account import", async (t) => {
+test("Seerr 404 cannot trigger account import", async (t) => {
   const { db, service } = createSeerrFixture(t);
   let imported = false;
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => imported ? [
@@ -1450,7 +1450,7 @@ test("stale lookup preserves a newer manual request after opt-out", async (t) =>
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, 42);
 });
 
-test("a stale mapping lookup failure cannot overwrite a newer manual request", async (t) => {
+test("stale mapping failures preserve newer manual requests", async (t) => {
   const { db, cleanup } = createTestDatabase();
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
@@ -1530,7 +1530,7 @@ for (const delayedLookup of ["status", "mapping"]) {
   });
 }
 
-test("removal of a skipped state during linking does not discard the pending title", async (t) => {
+test("linking clears skipped state and retains pending title", async (t) => {
   const { db, cleanup } = createTestDatabase();
   const service = createSeerrService(db);
   const started = Promise.withResolvers<void>();
@@ -1643,7 +1643,7 @@ test("removed watchlist owners cannot leave unlinked terminal observations block
   assert.equal(db.listSeerrRequestedPlexItemIds([item.plexItemId]).size, 1);
 });
 
-test("an unresolved mapping does not erase a previously confirmed Seerr request", async (t) => {
+test("unresolved mapping preserves confirmed requests", async (t) => {
   const { db, service } = createSeerrFixture(t);
   saveSeerrFixture(db);
   const user = seedEnabledAlice(db, "alice-uuid");
@@ -1955,6 +1955,9 @@ test("available Plex aliases prevent duplicate requests and imports", async (t) 
   assert.equal(db.hasAvailableWatchlistAlias(other.id, trackedAlias), false);
   assert.equal(db.hasAvailableWatchlistAlias(other.id, trackedAlias, false), true);
   db.clearMatchedRatingKeyByValue("456");
+  db.upsertWatchlistItem(other.id, { ...trackedAlias, matchedRatingKey: "789" });
+  assert.equal(db.hasAvailableWatchlistAlias(user.id, item, false), true);
+  db.clearMatchedRatingKeyByValue("789");
   assert.equal(db.hasAvailableWatchlistAlias(user.id, item), false);
   db.upsertWatchlistItem(user.id, { ...item, plexItemId: "available-alias", guids: ["imdb://tt123"], matchedRatingKey: "456" });
   assert.equal(db.hasAvailableWatchlistAlias(user.id, item), true);

@@ -408,10 +408,9 @@ export function hasAvailableWatchlistAlias(
 ): boolean {
   const tmdbId = extractTmdbId(item.guids ?? []);
   if (tmdbId === null) return false;
-  // Use the same owner scope as the grouped watchlist. An explicit action
-  // for a disabled owner uses that owner's own watchlist.
+  // Automatic work includes all tracked owners; manual checks follow the UI.
   const user = db.prepare("SELECT enabled FROM users WHERE id = ?").get(userId) as { enabled: number } | undefined;
-  const allTracked = !user?.enabled && !manualRequest && getAppSettings(db).trackAllUsers;
+  const allTracked = !manualRequest && getAppSettings(db).trackAllUsers;
   const scope = `${allTracked ? "tracked" : user?.enabled ? "enabled" : userId}:${item.type}`;
   let available = availability.get(scope);
   if (!available) {
