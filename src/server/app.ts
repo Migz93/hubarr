@@ -1606,7 +1606,14 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       patch.baseUrl = body.baseUrl.trim();
       if (patch.baseUrl) integrationUrl(patch.baseUrl);
     }
-    if (typeof body.apiKey === "string" && body.apiKey) patch.apiKey = body.apiKey;
+    if (typeof body.apiKey === "string" && body.apiKey) {
+      try {
+        if (body.apiKey !== db.getSeerrApiKey()) patch.apiKey = body.apiKey;
+      } catch (err) {
+        if (!(err instanceof CredentialStorageError)) throw err;
+        patch.apiKey = body.apiKey;
+      }
+    }
     if (typeof body.autoRequestEnabled === "boolean") patch.autoRequestEnabled = body.autoRequestEnabled;
     if (typeof body.autoImportPlexUsers === "boolean") patch.autoImportPlexUsers = body.autoImportPlexUsers;
     if (typeof body.useServiceAccount === "boolean") patch.useServiceAccount = body.useServiceAccount;

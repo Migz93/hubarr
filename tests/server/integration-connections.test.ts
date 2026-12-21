@@ -192,6 +192,12 @@ test("integration routes return connection metadata and recover from unreadable 
   assert.equal(confirmed.status, 200);
   assert.equal(confirmed.data.effectiveSeerrUserId, 6);
   assert.equal(confirmed.data.autoRequestEnabledOverride, false);
+  db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: "movie-fixture", outcome: "created" });
+  assert.equal((await request("/api/settings/seerr", "PATCH", seerr)).status, 200);
+  assert.equal(db.getSeerrUserLink(watchlistUser.id)?.effectiveSeerrUserId, 6);
+  assert.equal((await request(mappingRoute)).data.connectionId, confirmed.data.connectionId);
+  assert.equal(db.getSeerrRequestState(watchlistUser.id, "movie-fixture")?.outcome, "created");
+
   const listStarted = Promise.withResolvers<void>();
   const listFinished = Promise.withResolvers<Awaited<ReturnType<SeerrIntegration["getUsers"]>>>();
   const listMock = t.mock.method(SeerrIntegration.prototype, "getUsers", () => {
