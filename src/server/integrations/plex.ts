@@ -1047,7 +1047,10 @@ export class PlexIntegration {
       }
       throw new Error("Could not verify the Plex account ID for the server owner.");
     }
-    this.sharedAccountIdsForSeerr ??= this.fetchSharedServerAccounts();
+    this.sharedAccountIdsForSeerr ??= this.fetchSharedServerAccounts().catch((error) => {
+      this.sharedAccountIdsForSeerr = undefined;
+      throw error;
+    });
     const matches = (await this.sharedAccountIdsForSeerr)
       .filter((account) => account.username.toLowerCase() === username);
     if (matches.length === 0) return null;

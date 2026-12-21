@@ -65,17 +65,11 @@ Each Hubarr user can be linked to a Seerr user. The link is stored in
 1. Verified numeric Plex account ID, when known
 2. Exact `plexUsername` match (case-insensitive)
 
-Local-only Seerr accounts require an explicit manual mapping, even if their local username matches a Plex username. Existing automatic mappings are refreshed once after upgrade under this rule.
-
-Hubarr resolves and remembers the numeric Plex ID when Seerr exposes Plex IDs.
-If Hubarr cannot verify the Plex account, it leaves the automatic mapping
-unresolved so a later sync can retry. The user can also be mapped manually.
-
-The dedicated Hubarr service account is excluded from automatic requester
-matching. Explicit manual mappings are preserved.
-
-No fuzzy matching. If more than one Seerr user has the same matching
-`plexUsername`, the first exact match returned by Seerr is used.
+Local-only Seerr accounts require a manual mapping. Hubarr refreshes legacy
+automatic mappings once and stores verified Plex IDs for future matching.
+Unverified accounts remain unlinked for retry. The dedicated service account
+is excluded from automatic matching. Conflicting numeric IDs cannot match by
+username; the first eligible exact username match is used.
 
 ### Manual override
 
@@ -87,12 +81,11 @@ In the Users edit modal, when Seerr is enabled a **Seerr** tab appears with:
 The modal uses the normal **Save Changes** button to persist both user settings
 and Seerr mapping changes.
 
-The effective mapping uses a confirmed manual override when one is set,
-otherwise the auto-matched user. Switching the Seerr connection, changing the
-API key, or re-enabling the integration requires reconfirming positive manual
-mappings in the Users edit modal, since Seerr record IDs belong to an instance.
-Explicit no-user choices and request preferences are preserved. Cached request
-state is cleared for the new connection, while sync history remains available.
+Confirmed manual mappings override automatic matches. Changing the Seerr
+connection or API key, or re-enabling Seerr, requires reconfirming positive
+manual mappings because account IDs are instance-specific. Explicit no-user
+choices, request preferences and sync history remain. Cached request state is
+cleared for the new connection.
 
 When a saved mapping becomes linked, Hubarr clears stale
 `skipped_unlinked_user` request states for that Hubarr user. This lets the

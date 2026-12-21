@@ -79,6 +79,7 @@ export interface SeerrCheckResult {
   seerrRequestId: number | null;
   seerrMediaId: number | null;
   tmdbId: number | null;
+  observedRequests?: SeerrMediaInfo["requests"];
   error?: string;
 }
 
@@ -516,6 +517,7 @@ export class SeerrIntegration {
         outcome: skipResult.outcome,
         seerrRequestId: skipResult.seerrRequestId,
         seerrMediaId: skipResult.seerrMediaId,
+        observedRequests: mediaInfo?.requests,
         tmdbId
       };
     }
@@ -559,6 +561,7 @@ export class SeerrIntegration {
             outcome: existing.outcome,
             seerrRequestId: existing.seerrRequestId,
             seerrMediaId: existing.seerrMediaId,
+            observedRequests: refreshedMediaInfo?.requests,
             tmdbId
           };
         }

@@ -19,7 +19,7 @@ import type { SeerrStoredSettings } from "./db/settings.js";
 import { ImageCacheService } from "./image-cache.js";
 import { Logger } from "./logger.js";
 import { PlexIntegration, WATCHLIST_DATE_UNKNOWN_SENTINEL, type PlexDiscoverEpisodeRef, type PlexEpisodeRef, type PlexLibraryItemMatch, type ResolvedWatchlistItem } from "./integrations/plex.js";
-import { SeerrIntegration, extractTmdbId } from "./integrations/seerr.js";
+import { SeerrIntegration, extractTmdbId, type SeerrCheckResult } from "./integrations/seerr.js";
 import { RssCache, type RssFeedItem } from "./rss-cache.js";
 import { buildOrderMismatchMeta, ratingKeyOrderMatches } from "./utils/collection-order.js";
 
@@ -1251,6 +1251,15 @@ export class HubarrServices {
     }) ?? false;
 
     return hasChanges ? "changes" : "no_changes";
+  }
+
+  private confirmedSeerrRequest(
+    previous: SeerrRequestState | null, requester: number | null, tmdbId: number, requests: SeerrCheckResult["observedRequests"]
+  ): SeerrRequestState | null {
+    return previous?.effectiveSeerrUserId && (!requester || requester === previous.effectiveSeerrUserId) &&
+      previous.tmdbId === tmdbId && previous.seerrRequestId != null && requests?.some((request) =>
+        request.id === previous.seerrRequestId && (request.requestedBy?.id === previous.effectiveSeerrUserId ||
+          (request.requestedBy?.id == null && previous.outcome === "created"))) ? previous : null;
   }
 
   private seerrRequestStateChanged(before: SeerrRequestState | null, after: SeerrRequestState): boolean {
@@ -3781,14 +3790,7 @@ export class HubarrServices {
       // A manual-only unlinked observation has no automatic refresh path.
       // Return the live outcome via History without blocking future requests.
       const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
-      const confirmedRequest = previousState?.effectiveSeerrUserId &&
-        (!requesterSeerrUserId || requesterSeerrUserId === previousState.effectiveSeerrUserId) &&
-        previousState.tmdbId === tmdbId && previousState.seerrRequestId != null &&
-        mediaInfo?.requests?.some((request) => request.id === previousState.seerrRequestId &&
-          (request.requestedBy?.id === previousState.effectiveSeerrUserId ||
-            (request.requestedBy?.id == null && previousState.outcome === "created")))
-        ? previousState
-        : null;
+      const confirmedRequest = this.confirmedSeerrRequest(previousState, requesterSeerrUserId, tmdbId, mediaInfo?.requests);
       const seerrRequestId = confirmedRequest?.seerrRequestId ?? evaluation.seerrRequestId;
       const attributed = seerrRequestId != null;
       const cacheObservation = attributed || currentAutoRequest;
@@ -4227,19 +4229,21 @@ export class HubarrServices {
     if (!this.isSameRequestConnection(seerrSettings, plexRevision)) {
       throw new Error("Integration connection changed during the request. Check Seerr before retrying.");
     }
-    const attributed = result.seerrRequestId != null;
+    const confirmedRequest = this.confirmedSeerrRequest(this.db.getSeerrRequestState(userId, plexItemId), requesterSeerrUserId, tmdbId, result.observedRequests);
+    const seerrRequestId = confirmedRequest?.seerrRequestId ?? result.seerrRequestId;
+    const attributed = seerrRequestId != null;
     const cacheObservation = attributed || result.outcome === "failed" || Boolean(this.db.getSeerrUserLink(userId)?.autoRequestEnabled);
     if (cacheObservation && this.getCurrentSeerrItem(userId, item)) {
       this.db.upsertSeerrRequestState({
         userId,
         plexItemId,
-        seerrRequestId: result.seerrRequestId,
+        seerrRequestId,
         seerrMediaId: result.seerrMediaId,
         tmdbId,
-        outcome: result.outcome,
+        outcome: confirmedRequest?.outcome === "created" && result.outcome === "already_requested" ? "created" : result.outcome,
         lastError: result.error ?? null,
-        effectiveSeerrUserId: attributed || result.outcome === "failed" ? requesterSeerrUserId : null,
-        executionSeerrUserId: attributed || result.outcome === "failed" ? executionSeerrUserId : null
+        effectiveSeerrUserId: attributed || result.outcome === "failed" ? confirmedRequest?.effectiveSeerrUserId ?? requesterSeerrUserId : null,
+        executionSeerrUserId: attributed || result.outcome === "failed" ? confirmedRequest?.executionSeerrUserId ?? executionSeerrUserId : null
       });
     } else if (!cacheObservation && beforeRequest?.outcome === "failed" && this.getCurrentSeerrItem(userId, item)) {
       this.db.clearSeerrFailureIfUnchanged(beforeRequest);
@@ -4250,12 +4254,12 @@ export class HubarrServices {
       plexItemId,
       title: item.title,
       outcome: result.outcome,
-      seerrRequestId: result.seerrRequestId
+      seerrRequestId
     });
 
     return {
       outcome: result.outcome,
-      seerrRequestId: result.seerrRequestId,
+      seerrRequestId,
       error: result.error
     };
   }

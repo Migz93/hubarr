@@ -29,7 +29,7 @@ function configAt(dataDir: string): RuntimeConfig {
 function makePreviousSchema(db: Database.Database) {
   // Migration 3 adds only the key table and rewrites existing settings.
   runMigrations(db);
-  db.exec("DROP TABLE integration_credential_key; PRAGMA user_version = 2");
+  db.exec("DROP INDEX idx_watchlist_cache_lower_plex_item_id; DROP TABLE integration_credential_key; PRAGMA user_version = 2");
 }
 
 function writeSettings(db: Database.Database, values: Record<string, unknown>) {
@@ -61,7 +61,9 @@ test("credential migration is atomic and a database-only restore retains credent
 
     db.exec("DROP TRIGGER fail_rewrite");
     runMigrations(db);
-    assert.equal(db.pragma("user_version", { simple: true }), 3);
+    assert.equal(db.pragma("user_version", { simple: true }), 4);
+    const plan = db.prepare("EXPLAIN QUERY PLAN SELECT raw_payload FROM watchlist_cache WHERE lower(plex_item_id) = ?").all("movie-1");
+    assert.match(JSON.stringify(plan), /idx_watchlist_cache_lower_plex_item_id/);
     assert.equal(db.pragma("secure_delete", { simple: true }), secureDelete);
     const read = db.prepare("SELECT value FROM settings WHERE key = ?").pluck();
     const ownerEnvelope = JSON.parse(read.get("admin") as string).plexToken;

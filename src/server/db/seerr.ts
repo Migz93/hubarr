@@ -264,14 +264,14 @@ function knownTmdbIdSql(plexItemIdSql: string): string {
     SELECT CASE COUNT(DISTINCT tmdb_id)
       WHEN 0 THEN NULL WHEN 1 THEN MIN(tmdb_id) ELSE -1 END
     FROM (
-      SELECT NULLIF(CAST(CASE
-        WHEN lower(g.value) LIKE 'tmdb://%' THEN substr(g.value, length('tmdb://') + 1)
-        ELSE substr(g.value, instr(lower(g.value), 'themoviedb://') + length('themoviedb://'))
-      END AS INTEGER), 0) AS tmdb_id
-      FROM watchlist_cache w
-      JOIN json_each(CASE WHEN json_valid(w.raw_payload) THEN w.raw_payload ELSE '{}' END, '$.guids') g
-      WHERE lower(w.plex_item_id) = lower(${plexItemIdSql})
-        AND g.type = 'text' AND (lower(g.value) LIKE 'tmdb://%' OR instr(lower(g.value), 'themoviedb://') > 0)
+      SELECT CAST(id_text AS INTEGER) AS tmdb_id FROM (
+        SELECT CASE WHEN lower(g.value) LIKE 'tmdb://%' THEN substr(g.value, length('tmdb://') + 1)
+          WHEN instr(lower(g.value), 'themoviedb://') > 0 THEN substr(g.value, instr(lower(g.value), 'themoviedb://') + length('themoviedb://'))
+        END AS id_text
+        FROM watchlist_cache w
+        JOIN json_each(CASE WHEN json_valid(w.raw_payload) THEN w.raw_payload ELSE '{}' END, '$.guids') g
+        WHERE lower(w.plex_item_id) = lower(${plexItemIdSql}) AND g.type = 'text'
+      ) WHERE id_text GLOB '[0-9]*' AND CAST(id_text AS INTEGER) BETWEEN 1 AND 9007199254740991
     )
   )`;
 }

@@ -259,6 +259,12 @@ const migrations: Migration[] = [
         db.pragma(`secure_delete = ${previousSecureDelete}`);
       }
     }
+  },
+  {
+    version: 4,
+    up(db) {
+      db.exec("CREATE INDEX IF NOT EXISTS idx_watchlist_cache_lower_plex_item_id ON watchlist_cache(lower(plex_item_id))");
+    }
   }
 ];
 
