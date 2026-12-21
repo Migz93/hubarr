@@ -2111,6 +2111,11 @@ test("ambiguous owner metadata prevents automatic and manual Seerr requests or i
     db.upsertWatchlistItem(alice.id, { ...item, plexItemId: "conflicted-55", guids: ["tmdb://55", "tmdb://56"] });
     await assert.rejects(service.triggerManualSeerrRequest(alice.id, "conflicted-55"), /metadata differs/);
     assert.ok(db.hasConflictingWatchlistIdentity({ ...item, plexItemId: "conflicted-55", guids: ["tmdb://55", "tmdb://56"] }));
+    const corrected = { ...item, plexItemId: "corrected-42", matchedRatingKey: "123" };
+    db.upsertWatchlistItem(alice.id, corrected);
+    db.upsertWatchlistItem(alice.id, { ...corrected, matchedRatingKey: null, guids: ["tmdb://42", "tmdb://99"] });
+    db.upsertWatchlistItem(alice.id, { ...corrected, matchedRatingKey: null, guids: ["tmdb://99"] });
+    assert.equal(db.getWatchlistItem(alice.id, corrected.plexItemId)?.matchedRatingKey, null);
   } finally {
     cleanup();
   }
