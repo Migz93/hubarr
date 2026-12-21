@@ -3449,7 +3449,7 @@ export class HubarrServices {
       for (const entry of work) {
         // The queued work and user IDs belong to the configuration at the
         // start of this run; never carry them over to a replacement instance.
-        if (this.db.getSeerrSettingsRevision() !== revision) break;
+        if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired) break;
         await this.processSeerrRequestsForUser(entry.user, entry.items, runId, { requireAutoRequest }, connection);
         processedUsers++;
         this.updateRunProgressSummary(runId, "seerr", processedUsers, work.length);
@@ -3877,7 +3877,7 @@ export class HubarrServices {
       // Recheck eligibility immediately before every request write.
       const currentLink = this.db.getSeerrUserLink(friend.id);
       const currentUser = this.db.getUser(friend.id);
-      if (this.db.getSeerrSettingsRevision() !== settingsRevision ||
+      if (this.db.getSeerrSettingsRevision() !== settingsRevision || this.db.getSeerrSettings().mappingRefreshRequired ||
           !currentLink?.autoRequestEnabled || currentLink.effectiveSeerrUserId !== requesterSeerrUserId ||
           currentUser?.username !== friend.username || (!currentUser.enabled && !this.db.getAppSettings().trackAllUsers)) {
         return;
@@ -4004,11 +4004,21 @@ export class HubarrServices {
       : requesterSeerrUserId;
 
     const seerr = this.buildSeerrIntegration(seerrSettings.baseUrl, seerrSettings.apiKey);
+    const revision = this.db.getSeerrSettingsRevision();
     const result = await seerr.checkAndRequest(
       tmdbId,
       item.type,
       requesterSeerrUserId,
-      executionSeerrUserId
+      executionSeerrUserId,
+      () => {
+        if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired ||
+            this.db.getSeerrUserLink(userId)?.effectiveSeerrUserId !== requesterSeerrUserId) {
+          throw new Error("Seerr user mapping or connection changed during the request. Retry after user matching finishes.");
+        }
+        if (!this.isCurrentMissingSeerrItem(userId, item)) {
+          throw new Error("This title is no longer missing from the user’s watchlist. No request submitted.");
+        }
+      }
     );
 
     this.db.upsertSeerrRequestState({

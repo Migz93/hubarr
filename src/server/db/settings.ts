@@ -310,6 +310,7 @@ export interface SeerrStoredSettings {
   autoRequestEnabled: boolean;
   autoImportPlexUsers: boolean;
   mappingRefreshRequired?: boolean;
+  mappingRefreshId?: string;
   useServiceAccount: boolean;
   serviceAccountSeerrUserId: number | null;
 }
@@ -355,6 +356,11 @@ export function saveSeerrSettings(db: Database.Database, settings: SeerrStoredSe
 
 export function updateSeerrSettings(db: Database.Database, patch: Partial<SeerrStoredSettings>): void {
   const next = { ...readStoredSeerrSettings(db), ...patch };
+  if (patch.mappingRefreshRequired) {
+    // An enable or connection change creates a new mapping generation even
+    // when the URL and credentials happen to be identical to an earlier setup.
+    next.mappingRefreshId = crypto.randomUUID();
+  }
   if (patch.apiKey !== undefined) {
     saveSeerrSettings(db, next);
   } else {

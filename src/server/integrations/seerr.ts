@@ -438,14 +438,16 @@ export class SeerrIntegration {
    * @param requesterSeerrUserId - Seerr user ID of the watchlist owner
    * @param executionSeerrUserId - Seerr user ID of the account performing the request
    *   (recorded for audit; the admin API key is always used for execution)
+   * @param assertEligible - Revalidate the local connection and request eligibility after the status lookup.
    */
   async checkAndRequest(
     tmdbId: number,
     mediaType: "movie" | "show",
     requesterSeerrUserId: number,
-    executionSeerrUserId: number
+    executionSeerrUserId: number,
+    assertEligible?: () => void
   ): Promise<SeerrCheckResult> {
-    const lockKey = `${mediaType}:${tmdbId}:${requesterSeerrUserId}`;
+    const lockKey = `${this.baseUrl}:${mediaType}:${tmdbId}:${requesterSeerrUserId}`;
     const existingLock = SeerrIntegration.requestLocks.get(lockKey);
     if (existingLock) {
       this.logger.info("Seerr request deduplicated by in-flight lock", {
@@ -460,7 +462,8 @@ export class SeerrIntegration {
       tmdbId,
       mediaType,
       requesterSeerrUserId,
-      executionSeerrUserId
+      executionSeerrUserId,
+      assertEligible
     ).finally(() => {
       SeerrIntegration.requestLocks.delete(lockKey);
     });
@@ -472,11 +475,13 @@ export class SeerrIntegration {
     tmdbId: number,
     mediaType: "movie" | "show",
     requesterSeerrUserId: number,
-    executionSeerrUserId: number
+    executionSeerrUserId: number,
+    assertEligible?: () => void
   ): Promise<SeerrCheckResult> {
     const mediaInfo = mediaType === "movie"
       ? await this.getMovieStatus(tmdbId)
       : await this.getTvStatus(tmdbId);
+    assertEligible?.();
 
     const skipResult = this.evaluateMediaInfo(mediaInfo, requesterSeerrUserId);
     if (skipResult) {

@@ -715,3 +715,38 @@ test("a username changed during connection reconciliation invalidates the old au
     cleanup();
   }
 });
+
+test("a newly required Seerr mapping refresh prevents in-flight automatic and manual requests", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
+    const revision = db.getSeerrSettingsRevision();
+    db.updateSeerrSettings({ enabled: false });
+    db.updateSeerrSettings({ enabled: true, mappingRefreshRequired: true });
+    assert.notEqual(db.getSeerrSettingsRevision(), revision);
+    return null;
+  });
+  const createRequest = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => {
+    assert.fail("Must not use a mapping while connection refresh is pending");
+  });
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: false, useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
+    db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
+
+    await service.runSeerrRequestSync();
+    assert.equal(createRequest.mock.callCount(), 0);
+    db.updateSeerrSettings({ mappingRefreshRequired: false });
+    await assert.rejects(service.triggerManualSeerrRequest(user.id, "movie-1"), /mapping or connection changed/);
+    assert.equal(createRequest.mock.callCount(), 0);
+  } finally {
+    cleanup();
+  }
+});
