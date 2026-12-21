@@ -448,6 +448,7 @@ export interface SeerrUser {
   username: string | null;
   displayName: string | null;
   plexUsername: string | null;
+  plexId?: number | null;
 }
 
 /** Per-user Seerr mapping record as seen by the client. */
@@ -483,6 +484,7 @@ export interface SeerrSettingsView {
   baseUrl: string;
   apiKeyConfigured: boolean;
   autoRequestEnabled: boolean;
+  autoImportPlexUsers: boolean;
   useServiceAccount: boolean;
   serviceAccountSeerrUserId: number | null;
 }
@@ -493,5 +495,6 @@ export interface SeerrSettingsPatch {
   baseUrl?: string;
   apiKey?: string;
   autoRequestEnabled?: boolean;
+  autoImportPlexUsers?: boolean;
   useServiceAccount?: boolean;
 }

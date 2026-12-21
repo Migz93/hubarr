@@ -35,6 +35,7 @@ interface SeerrUserResponse {
   username?: string | null;
   displayName?: string | null;
   plexUsername?: string | null;
+  plexId?: number | null;
   avatar?: string | null;
 }
 
@@ -201,7 +202,8 @@ export class SeerrIntegration {
       email: u.email ?? "",
       username: u.username ?? null,
       displayName: u.displayName ?? null,
-      plexUsername: u.plexUsername ?? null
+      plexUsername: u.plexUsername ?? null,
+      plexId: u.plexId ?? null
     }));
 
     // Paginate if there are more users
@@ -215,7 +217,8 @@ export class SeerrIntegration {
             email: u.email ?? "",
             username: u.username ?? null,
             displayName: u.displayName ?? null,
-            plexUsername: u.plexUsername ?? null
+            plexUsername: u.plexUsername ?? null,
+            plexId: u.plexId ?? null
           });
         }
       }
@@ -242,6 +245,13 @@ export class SeerrIntegration {
       (u) => u.username?.trim().toLowerCase() === normalized
     );
     return byUsername ?? null;
+  }
+
+  async importPlexUser(plexId: string): Promise<void> {
+    if (!/^[1-9][0-9]*$/.test(plexId)) {
+      throw new Error("A valid Plex account ID is required for Seerr import.");
+    }
+    await this.post<unknown>("/user/import-from-plex", { plexIds: [plexId] });
   }
 
   // ---------------------------------------------------------------------------
@@ -402,9 +412,10 @@ export class SeerrIntegration {
     requesterSeerrUserId: number,
     executionSeerrUserId?: number | null
   ): Promise<{ id: number; media?: { id: number } }> {
+    const requester = executionSeerrUserId === requesterSeerrUserId ? {} : { userId: requesterSeerrUserId };
     const payload = mediaType === "movie"
-      ? { mediaType: "movie", mediaId: tmdbId, userId: requesterSeerrUserId }
-      : { mediaType: "tv", mediaId: tmdbId, userId: requesterSeerrUserId, seasons: "all" };
+      ? { mediaType: "movie", mediaId: tmdbId, ...requester }
+      : { mediaType: "tv", mediaId: tmdbId, ...requester, seasons: "all" };
     // X-API-User tells Seerr to act as the execution user, so "modified by" shows as
     // the service account (or the requester themselves) rather than the admin API key owner.
     const extraHeaders = executionSeerrUserId ? { "X-API-User": String(executionSeerrUserId) } : undefined;

@@ -1608,6 +1608,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     }
     if (typeof body.apiKey === "string" && body.apiKey) patch.apiKey = body.apiKey;
     if (typeof body.autoRequestEnabled === "boolean") patch.autoRequestEnabled = body.autoRequestEnabled;
+    if (typeof body.autoImportPlexUsers === "boolean") patch.autoImportPlexUsers = body.autoImportPlexUsers;
     if (typeof body.useServiceAccount === "boolean") patch.useServiceAccount = body.useServiceAccount;
     if (body.useServiceAccount === false) patch.serviceAccountSeerrUserId = null;
 
@@ -1647,19 +1648,10 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       logger.info("Seerr service account reconciled on settings save", { seerrUserId: patch.serviceAccountSeerrUserId });
     }
 
-    // Kick off auto-matching whenever settings change and Seerr is enabled.
+    // Queue user matching with request processing so a stale user list cannot
+    // overwrite a mapping created by an in-flight import.
     if (validatedSeerr) {
-      void work.track(validatedSeerr.getUsers()
-        .then((seerrUsers) => services.syncSeerrUserMappings(seerrUsers))
-        .catch((err) => {
-          logger.warn("Seerr auto-match sync failed after settings update", {
-            message: err instanceof Error ? err.message : String(err)
-          });
-        }));
-
-      // Run the Seerr Request Sync job so newly-missing items get their state
-      // refreshed immediately without the user needing to trigger it manually.
-      void work.track(services.runSeerrRequestSync({ mode: "all", triggeredBy: "manual" }).catch((err) => {
+      void work.track(services.runSeerrRequestSync({ mode: "all", triggeredBy: "settings" }).catch((err) => {
         logger.warn("Seerr request sync failed after settings save", {
           message: err instanceof Error ? err.message : String(err)
         });
@@ -1758,14 +1750,13 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       }
     }
 
-    // Normalise manualSeerrUserId — the client sends -1 as a sentinel for "no user selected";
-    // any non-positive number is treated as null.
+    // Preserve the explicit no-user selection (-1); null enables automatic matching.
     let manualSeerrUserId: number | null | undefined = undefined;
     if ("manualSeerrUserId" in body) {
       const v = body.manualSeerrUserId;
       if (v === null || v === undefined) {
         manualSeerrUserId = null;
-      } else if (typeof v === "number" && v > 0) {
+      } else if (v === -1 || (typeof v === "number" && v > 0)) {
         manualSeerrUserId = v;
       } else {
         manualSeerrUserId = null;

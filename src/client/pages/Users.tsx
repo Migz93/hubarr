@@ -628,10 +628,7 @@ function EditModal({
   );
   const effectiveVisibility = visibilityOverride ?? settings.collections.visibilityDefaults;
   const effectiveAutoRequestEnabled = autoRequestEnabledOverride ?? settings.seerr.autoRequestEnabled;
-  const effectiveSeerrUserId =
-    manualSeerrUserId === NO_SEERR_USER_SELECTED
-      ? null
-      : (manualSeerrUserId ?? seerrLink?.autoMatchedSeerrUserId ?? null);
+  const autoMatchedSeerrUser = seerrUsers.find((entry) => entry.id === seerrLink?.autoMatchedSeerrUserId);
 
   async function save() {
     setSaving(true);
@@ -910,22 +907,12 @@ function EditModal({
                       </div>
                     )}
                     <SelectInput
-                      value={
-                        manualSeerrUserId === NO_SEERR_USER_SELECTED
-                          ? NO_SEERR_USER_SELECTED.toString()
-                          : (effectiveSeerrUserId?.toString() ?? NO_SEERR_USER_SELECTED.toString())
-                      }
-                      onChange={(value) => {
-                        const selectedId = Number(value);
-                        if (selectedId === NO_SEERR_USER_SELECTED) {
-                          setManualSeerrUserId(NO_SEERR_USER_SELECTED);
-                          return;
-                        }
-                        setManualSeerrUserId(
-                          selectedId === (seerrLink?.autoMatchedSeerrUserId ?? null) ? null : selectedId
-                        );
-                      }}
+                      value={manualSeerrUserId?.toString() ?? "auto"}
+                      onChange={(value) => setManualSeerrUserId(value === "auto" ? null : Number(value))}
                     >
+                      <option value="auto">
+                        Automatic{autoMatchedSeerrUser ? ` (${autoMatchedSeerrUser.displayName ?? autoMatchedSeerrUser.username ?? autoMatchedSeerrUser.email})` : ""}
+                      </option>
                       <option value={NO_SEERR_USER_SELECTED.toString()}>No User Selected</option>
                       {seerrUsers.map((entry) => (
                         <option key={entry.id} value={entry.id.toString()}>

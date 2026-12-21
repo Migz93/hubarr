@@ -76,7 +76,7 @@ function isCustomCollectionSort(sortOrder: CollectionSortOrder): boolean {
 }
 
 type SeerrRequestSyncScope =
-  | { mode: "all"; triggeredBy: "manual" | "full" }
+  | { mode: "all"; triggeredBy: "manual" | "full" | "settings" }
   | { mode: "user"; userId: number; triggeredBy: "user" }
   | { mode: "items"; userId: number; items: WatchlistItem[]; triggeredBy: "rss" };
 
@@ -1237,6 +1237,7 @@ export class HubarrServices {
       return item.action === "collection.publish" ||
         item.action === "watchlist.cleanup.removed" ||
         item.action === "seerr.request.created" ||
+        item.action === "seerr.user.linked" ||
         (item.action === "seerr.request.existing" && (item.details as { stateChanged?: unknown }).stateChanged === true);
     }) ?? false;
 
@@ -3298,7 +3299,10 @@ export class HubarrServices {
 
   private isSeerrRequestWorkEnabled(userId: number): boolean {
     const link = this.db.getSeerrUserLink(userId);
-    return Boolean(link?.autoRequestEnabled && link.effectiveSeerrUserId);
+    const settings = this.db.getSeerrSettings();
+    const autoRequest = link?.autoRequestEnabledOverride ?? settings.autoRequestEnabled;
+    return autoRequest && (Boolean(link?.effectiveSeerrUserId) ||
+      (settings.autoImportPlexUsers && link?.manualSeerrUserId == null));
   }
 
   private buildSeerrRequestWork(scope: SeerrRequestSyncScope): SeerrRequestWorkItem[] {
@@ -3377,6 +3381,22 @@ export class HubarrServices {
           triggeredBy: scope.triggeredBy
         });
         return;
+      }
+
+      if (scope.triggeredBy === "settings") {
+        const revision = this.db.getSeerrSettingsRevision();
+        try {
+          const users = await this.buildSeerrIntegration(connection.baseUrl, connection.apiKey).getUsers();
+          if (this.db.getSeerrSettingsRevision() === revision) await this.syncSeerrUserMappings(users);
+        } catch (err) {
+          this.logger.warn("Seerr auto-match sync failed after settings update", {
+            message: err instanceof Error ? err.message : String(err)
+          });
+        }
+        if (this.db.getSeerrSettingsRevision() !== revision) {
+          this.db.completeSyncRun(runId, "success", "Seerr settings changed during user matching.", null, "no_changes");
+          return;
+        }
       }
 
       const rawWork = this.buildSeerrRequestWork(scope);
@@ -3478,6 +3498,73 @@ export class HubarrServices {
     }
   }
 
+  private async resolveSeerrMappingForRequest(
+    friend: UserRecord,
+    missingItems: WatchlistItem[],
+    runId: number,
+    seerr: SeerrIntegration
+  ): Promise<void> {
+    const settingsRevision = this.db.getSeerrSettingsRevision();
+    const canResolve = () => {
+      const link = this.db.getSeerrUserLink(friend.id);
+      const settings = this.db.getSeerrSettings();
+      const user = this.db.getUser(friend.id);
+      return this.db.getSeerrSettingsRevision() === settingsRevision &&
+        user?.username === friend.username && (user.enabled || this.db.getAppSettings().trackAllUsers) &&
+        settings.enabled && settings.autoImportPlexUsers &&
+        (link?.autoRequestEnabledOverride ?? settings.autoRequestEnabled) &&
+        link?.manualSeerrUserId == null && !link?.effectiveSeerrUserId;
+    };
+
+    if (!canResolve()) return;
+    let match = SeerrIntegration.autoMatchUser(await seerr.getUsers(), friend.username);
+    let imported = false;
+    if (!canResolve()) return;
+
+    if (!match) {
+      // Import only when at least one missing title is actually requestable in Seerr.
+      let needsRequest = false;
+      for (const item of missingItems) {
+        const tmdbId = extractTmdbId(item.guids ?? []);
+        if (!tmdbId) continue;
+        const media = item.type === "movie" ? await seerr.getMovieStatus(tmdbId) : await seerr.getTvStatus(tmdbId);
+        if (!seerr.evaluateMediaInfo(media, 0)) {
+          needsRequest = true;
+          break;
+        }
+      }
+      if (!needsRequest || !canResolve()) return;
+
+      const plexId = await this.getPlexIntegration().resolveSeerrImportPlexId(friend);
+      if (!canResolve()) return;
+      await seerr.importPlexUser(plexId);
+
+      // Seerr can refresh or import an account without returning it in createdUsers.
+      // Fetch the current users and verify the exact Plex identity before linking.
+      const users = await seerr.getUsers();
+      match = users.find((user) => user.plexId === Number(plexId)) ??
+        users.find((user) => user.plexId == null &&
+          user.plexUsername?.trim().toLowerCase() === friend.username.trim().toLowerCase()) ?? null;
+      imported = true;
+    }
+
+    if (!canResolve()) return;
+    if (!match || !Number.isSafeInteger(match.id) || match.id <= 0) {
+      throw new Error("Seerr did not return the imported Plex account. Verify the user's access to Seerr's Plex server.");
+    }
+
+    this.db.upsertSeerrUserLink({ userId: friend.id, autoMatchedSeerrUserId: match.id });
+    this.db.deleteSkippedUnlinkedSeerrRequestStatesForUser(friend.id);
+    this.db.addSyncRunItem(runId, "seerr.user.linked", "success", {
+      userId: friend.id,
+      displayName: friend.displayName,
+      seerrUserId: match.id,
+      imported,
+      message: imported ? "Imported Plex user into Seerr and linked account." : "Linked existing Seerr user."
+    }, friend.id);
+    this.logger.info("Seerr watchlist owner linked", { userId: friend.id, seerrUserId: match.id, imported });
+  }
+
   /**
    * Process Seerr requests for a single user's missing watchlist items.
    */
@@ -3488,26 +3575,60 @@ export class HubarrServices {
     options: SeerrRequestProcessingOptions,
     seerrSettings: SeerrStoredSettings
   ): Promise<void> {
-    const link = this.db.getSeerrUserLink(friend.id);
+    let link = this.db.getSeerrUserLink(friend.id);
+    let autoRequest = link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled;
+    const seerr = new SeerrIntegration(
+      { baseUrl: seerrSettings.baseUrl, apiKey: seerrSettings.apiKey },
+      this.logger
+    );
 
-    // No Seerr configuration for this user at all — nothing to do
-    if (!link) return;
+    if (seerrSettings.autoImportPlexUsers && autoRequest &&
+        !link?.effectiveSeerrUserId && link?.manualSeerrUserId == null) {
+      const settingsRevision = this.db.getSeerrSettingsRevision();
+      try {
+        await this.resolveSeerrMappingForRequest(friend, missingItems, runId, seerr);
+      } catch (err) {
+        const error = `Seerr user import failed: ${err instanceof Error ? err.message : String(err)}`;
+        this.logger.warn("Seerr user import failed", { userId: friend.id, error });
+        for (const item of missingItems) {
+          this.db.upsertSeerrRequestState({
+            userId: friend.id,
+            plexItemId: item.plexItemId,
+            outcome: "failed",
+            lastError: error
+          });
+          this.db.addSyncRunItem(runId, "seerr.request.failed", "error", {
+            userId: friend.id,
+            displayName: friend.displayName,
+            plexItemId: item.plexItemId,
+            title: item.title,
+            type: item.type,
+            reason: "user_import_failed",
+            error
+          }, friend.id);
+        }
+        return;
+      }
+      if (this.db.getSeerrSettingsRevision() !== settingsRevision) return;
+      link = this.db.getSeerrUserLink(friend.id);
+      autoRequest = link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled;
+      if (!autoRequest) return;
+    }
 
-    // Per-user Seerr auto-request can follow the global setting until explicitly overridden.
-    const autoRequest = link.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled;
+    if (!link && !seerrSettings.autoImportPlexUsers) return;
 
     if (options.requireAutoRequest && !autoRequest) {
       this.logger.debug("Seerr request sync skipped for user — auto-request is disabled", {
         userId: friend.id,
         displayName: friend.displayName,
         globalAutoRequest: seerrSettings.autoRequestEnabled,
-        userOverride: link.autoRequestEnabledOverride,
+        userOverride: link?.autoRequestEnabledOverride,
         itemCount: missingItems.length
       });
       return;
     }
 
-    if (!link.effectiveSeerrUserId) {
+    if (!link?.effectiveSeerrUserId) {
       // Only record skipped state when auto-request is on — otherwise it's noise
       if (autoRequest) {
         for (const item of missingItems) {
@@ -3539,11 +3660,6 @@ export class HubarrServices {
     const executionSeerrUserId = seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
       ? seerrSettings.serviceAccountSeerrUserId
       : requesterSeerrUserId;
-
-    const seerr = new SeerrIntegration(
-      { baseUrl: seerrSettings.baseUrl, apiKey: seerrSettings.apiKey },
-      this.logger
-    );
 
     for (const item of missingItems) {
       const tmdbId = extractTmdbId(item.guids ?? []);

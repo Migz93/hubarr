@@ -999,7 +999,7 @@ export class PlexIntegration {
     return items;
   }
 
-  private async fetchSharedServerUsernames(): Promise<string[]> {
+  private async fetchSharedServerAccounts(): Promise<Array<{ id: string; username: string }>> {
     const machineIdentifier = await this.getMachineIdentifier();
     const url = new URL(PLEX_TV_USERS_URL);
     url.searchParams.set("X-Plex-Token", this.settings.token);
@@ -1016,18 +1016,39 @@ export class PlexIntegration {
     const parsed = await parseStringPromise(xml) as {
       MediaContainer?: {
         User?: Array<{
-          $: { username?: string };
+          $: { id?: string; username?: string };
           Server?: Array<{ $: { machineIdentifier: string } }>;
         }>;
       };
     };
 
-    return [...new Set(
-      (parsed.MediaContainer?.User ?? [])
-        .filter((user) => (user.Server ?? []).some((server) => server.$.machineIdentifier === machineIdentifier))
-        .map((user) => user.$.username?.trim())
-        .filter((username): username is string => Boolean(username))
-    )];
+    return (parsed.MediaContainer?.User ?? [])
+      .filter((user) => (user.Server ?? []).some((server) => server.$.machineIdentifier === machineIdentifier))
+      .flatMap((user) => {
+        const username = user.$.username?.trim();
+        return username ? [{ id: user.$.id ?? "", username }] : [];
+      });
+  }
+
+  private async fetchSharedServerUsernames(): Promise<string[]> {
+    return [...new Set((await this.fetchSharedServerAccounts()).map((user) => user.username))];
+  }
+
+  async resolveSeerrImportPlexId(user: UserRecord): Promise<string> {
+    const username = user.username.trim().toLowerCase();
+    if (user.isSelf) {
+      const account = await this.fetchSelfAccountData();
+      if (account.username.toLowerCase() === username && /^[1-9][0-9]*$/.test(account.plexUserId)) {
+        return account.plexUserId;
+      }
+      throw new Error("Could not verify the Plex account ID for the server owner.");
+    }
+    const matches = (await this.fetchSharedServerAccounts())
+      .filter((account) => account.username.toLowerCase() === username);
+    if (matches.length !== 1 || !/^[1-9][0-9]*$/.test(matches[0].id)) {
+      throw new Error("Could not resolve a unique Plex account ID with access to the configured server.");
+    }
+    return matches[0].id;
   }
 
   private async resolveCommunityUserByUsername(username: string): Promise<PlexCommunityUser | null> {

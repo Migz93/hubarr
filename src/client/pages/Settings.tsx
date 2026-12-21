@@ -1076,12 +1076,14 @@ function SeerrTab({
     baseUrl: string;
     apiKey: string;
     autoRequestEnabled: boolean;
+    autoImportPlexUsers: boolean;
     useServiceAccount: boolean;
   }>({
     enabled: settings.seerr.enabled,
     baseUrl: settings.seerr.baseUrl,
     apiKey: "",
     autoRequestEnabled: settings.seerr.autoRequestEnabled,
+    autoImportPlexUsers: settings.seerr.autoImportPlexUsers,
     useServiceAccount: settings.seerr.useServiceAccount
   });
   const [saving, setSaving] = useState(false);
@@ -1097,6 +1099,7 @@ function SeerrTab({
       baseUrl: settings.seerr.baseUrl,
       apiKey: "",
       autoRequestEnabled: settings.seerr.autoRequestEnabled,
+      autoImportPlexUsers: settings.seerr.autoImportPlexUsers,
       useServiceAccount: settings.seerr.useServiceAccount
     });
     setApiKeyTouched(false);
@@ -1111,6 +1114,7 @@ function SeerrTab({
         enabled: form.enabled,
         baseUrl: form.baseUrl,
         autoRequestEnabled: form.autoRequestEnabled,
+        autoImportPlexUsers: form.autoImportPlexUsers,
         useServiceAccount: form.useServiceAccount
       };
       if (form.apiKey) patch["apiKey"] = form.apiKey;
@@ -1203,6 +1207,13 @@ function SeerrTab({
             hint="When enabled Hubarr creates a request in Seerr for missing watchlist items that are not already in Seerr."
             checked={form.autoRequestEnabled}
             onChange={(v) => setForm((f) => ({ ...f, autoRequestEnabled: v }))}
+          />
+
+          <SettingsToggle
+            label="Automatically Import Plex Users"
+            hint="When an eligible watchlist owner needs a request, Hubarr imports their Plex account into Seerr if no matching user exists. Seerr applies its default user permissions."
+            checked={form.autoImportPlexUsers}
+            onChange={(v) => setForm((f) => ({ ...f, autoImportPlexUsers: v }))}
           />
 
           <SettingsToggle

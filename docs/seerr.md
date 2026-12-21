@@ -12,8 +12,8 @@ When Seerr integration is enabled, Hubarr can turn missing watchlist items into
 Seerr requests automatically after each sync, and also accept manual one-off
 requests from the Watchlists UI.
 
-Requests are attributed to the watchlist owner via Seerr's `userId` field in
-the request payload, so Seerr shows the correct "Requested By" user. An
+Requests are attributed to the watchlist owner via Seerr's request user context,
+so Seerr shows the correct "Requested By" user. An
 optional Hubarr service account can be used to execute requests so that
 "Modified By" shows as Hubarr rather than the admin API key holder.
 
@@ -36,6 +36,7 @@ Settings live at `Settings → Seerr`.
 | Field | Description |
 |---|---|
 | Auto-Request | Global toggle — whether Hubarr submits requests during sync |
+| Automatically Import Plex Users | Optional, disabled by default. Imports eligible unlinked Plex watchlist owners when Seerr can accept a missing title request. |
 | Use Service Account | Create a dedicated Hubarr LOCAL user in Seerr to execute requests |
 
 Saving settings with **Use Service Account** enabled creates (or reconciles) the
@@ -70,7 +71,7 @@ No fuzzy matching. If more than one Seerr user has the same matching
 
 In the Users edit modal, when Seerr is enabled a **Seerr** tab appears with:
 
-- a dropdown to select a manual override from all Seerr users
+- a dropdown to use automatic matching, select a specific Seerr user, or explicitly leave the user unlinked
 - a per-user **Auto-Request Enabled** toggle
 
 The modal uses the normal **Save Changes** button to persist both user settings
@@ -83,6 +84,20 @@ When a saved mapping becomes linked, Hubarr clears stale
 `skipped_unlinked_user` request states for that Hubarr user. This lets the
 Watchlists and Dashboard modals show the manual **Request** action immediately
 instead of waiting for the next Seerr request sync to refresh the cached state.
+
+### Automatic Plex user import
+
+Enable **Automatically Import Plex Users** in Settings → Seerr. During a request
+sync, Hubarr checks for a matching Seerr account for each unmapped watchlist
+owner with automatic requests enabled. If there is a requestable missing title,
+Hubarr resolves the numeric Plex account ID and calls
+`POST /api/v1/user/import-from-plex` with only that ID. Seerr controls access to
+its Plex server and applies its default user permissions to newly imported users.
+
+Hubarr verifies the imported account before linking it and submitting requests.
+Manual mappings and explicit **No User Selected** choices take precedence.
+Failures appear in the Seerr Request Sync history and are retried during later
+syncs. Hubarr checks for an existing account again before each retry.
 
 ### Per-user auto-request
 
@@ -115,9 +130,7 @@ The job can run with three scopes:
 | `user` | Manual user sync | Checks the synced user only |
 | `items` | RSS sync | Checks only newly processed missing RSS items for the affected user |
 
-RSS and user-scoped runs require the effective auto-request value to be true
-before they contact Seerr. Full/manual all-user runs can still refresh cached
-Seerr state for linked users even when auto-request is off.
+Request sync work includes tracked users with effective automatic requests enabled and either a Seerr mapping or eligibility for automatic Plex user import.
 
 `processSeerrRequestsForUser(friend, missingItems, runId)` is called by the
 Seerr job after the watchlist/RSS source has persisted the missing items. Seerr
@@ -126,7 +139,7 @@ GraphQL, or user sync.
 
 ```text
 for each missing item:
-  ├── skip if user has no seerr_user_links row at all
+  ├── if eligible and import enabled → resolve missing mapping or import Plex account
   ├── if no effectiveSeerrUserId AND autoRequest enabled → record skipped_unlinked_user
   ├── if no TMDB ID AND autoRequest enabled → record skipped_missing_ids
   ├── fetch live Seerr mediaInfo (getMovieStatus / getTvStatus)
@@ -136,10 +149,7 @@ for each missing item:
   └── if requestable + autoRequest enabled → createRequest → upsertSeerrRequestState (created / failed)
 ```
 
-**State refresh runs regardless of the auto-request gate for all-user Seerr
-runs.** Any linked user with missing items can have their Seerr state updated by
-the manual Seerr job or by a full GraphQL sync, so the Watchlists UI can stay
-accurate even when automatic request creation is disabled.
+Request sync refreshes cached Seerr state for eligible users as it processes missing items.
 
 ### Manual (UI-triggered)
 
@@ -204,8 +214,10 @@ work together to control attribution:
 - **`X-Api-Key`** — always the master key, authenticates the call
 - **`X-API-User`** — when set, tells Seerr to act as that user for "Modified By"
 
-The `userId` field in the `POST /request` body controls "Requested By" and is
-always set to the watchlist owner's Seerr user ID.
+With the service account enabled, the `userId` field in the `POST /request`
+body identifies the watchlist owner. When the watchlist owner executes their
+own request, Seerr infers the requester from `X-API-User`. This allows ordinary
+users to request media without requiring permission to change the request owner.
 
 | Mode | X-API-User | Requested By | Modified By |
 |---|---|---|---|

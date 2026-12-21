@@ -19,7 +19,7 @@ const plex = {
 };
 const seerr = {
   enabled: true, baseUrl: "http://seerr.example", apiKey: "fixture-seerr-key",
-  autoRequestEnabled: true, useServiceAccount: false, serviceAccountSeerrUserId: null
+  autoRequestEnabled: true, autoImportPlexUsers: false, useServiceAccount: false, serviceAccountSeerrUserId: null
 };
 
 function configAt(dataDir: string): RuntimeConfig {
