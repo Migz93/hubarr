@@ -2148,15 +2148,22 @@ test("an available equivalent Plex alias prevents importing or requesting for an
     db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
-    const item = missingItem("movie-42", "Missing alias");
+    const item = { ...missingItem("movie-42", "Missing alias"), guids: ["imdb://tt123", "tmdb://42"] };
     db.upsertWatchlistItem(user.id, item);
-    db.upsertWatchlistItem(user.id, { ...item, plexItemId: "available-42", matchedRatingKey: "123" });
+    db.upsertWatchlistItem(user.id, { ...item, plexItemId: "available-42", guids: ["imdb://tt123"], matchedRatingKey: "123" });
     const status = t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => assert.fail("Available title lookup"));
     const imported = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => assert.fail("Unnecessary import"));
     const created = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => assert.fail("Unnecessary request"));
     await service.runSeerrRequestSync();
     await assert.rejects(service.triggerManualSeerrRequest(user.id, item.plexItemId), /already available in Plex/);
     assert.equal(status.mock.callCount(), 0);
+    assert.equal(imported.mock.callCount(), 0);
+    assert.equal(created.mock.callCount(), 0);
+
+    // The compatible relationship can also run through a separate alias.
+    db.upsertWatchlistItem(user.id, { ...item, plexItemId: "bridge-42", guids: ["imdb://tt123", "tvdb://777"] });
+    db.upsertWatchlistItem(user.id, { ...item, plexItemId: "available-42", guids: ["tvdb://777"], matchedRatingKey: "123" });
+    await service.runSeerrRequestSync();
     assert.equal(imported.mock.callCount(), 0);
     assert.equal(created.mock.callCount(), 0);
   } finally {
