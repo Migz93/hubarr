@@ -3662,7 +3662,7 @@ export class HubarrServices {
         if (!tmdbId) return;
         let mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>>;
         try {
-          mediaInfo = item.type === "movie" ? await seerr.getMovieStatus(tmdbId) : await seerr.getTvStatus(tmdbId);
+          mediaInfo = item.type === "movie" ? await seerr.getMovieStatus(tmdbId, true) : await seerr.getTvStatus(tmdbId, true);
         } catch (err) {
           if (!canResolve()) return;
           return { mediaError: err instanceof Error ? err.message : String(err) };

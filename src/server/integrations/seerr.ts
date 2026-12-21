@@ -57,6 +57,7 @@ interface SeerrMediaInfo {
 const SEERR_SKIP_STATUSES = new Set([2, 3, 4, 5]); // PENDING, PROCESSING, PARTIALLY_AVAILABLE, AVAILABLE
 
 interface SeerrMediaResponse {
+  id?: number;
   mediaInfo?: SeerrMediaInfo;
 }
 
@@ -354,24 +355,26 @@ export class SeerrIntegration {
   // Media status inspection
   // ---------------------------------------------------------------------------
 
-  /** Check movie status in Seerr. Returns null when the movie is not known to Seerr (404). */
-  async getMovieStatus(tmdbId: number): Promise<SeerrMediaInfo | null> {
+  /** Check movie status; imports require a successful title lookup. */
+  async getMovieStatus(tmdbId: number, requireTitle = false): Promise<SeerrMediaInfo | null> {
     try {
       const data = await this.get<SeerrMediaResponse>(`/movie/${tmdbId}`);
+      if (requireTitle && data.id !== tmdbId) throw new Error("Seerr did not return the requested movie ID.");
       return data.mediaInfo ?? null;
     } catch (err) {
-      if (err instanceof SeerrHttpError && err.status === 404) return null;
+      if (!requireTitle && err instanceof SeerrHttpError && err.status === 404) return null;
       throw err;
     }
   }
 
-  /** Check TV show status in Seerr. Returns null when the show is not known to Seerr (404). */
-  async getTvStatus(tmdbId: number): Promise<SeerrMediaInfo | null> {
+  /** Check TV status; imports require a successful title lookup. */
+  async getTvStatus(tmdbId: number, requireTitle = false): Promise<SeerrMediaInfo | null> {
     try {
       const data = await this.get<SeerrMediaResponse>(`/tv/${tmdbId}`);
+      if (requireTitle && data.id !== tmdbId) throw new Error("Seerr did not return the requested show ID.");
       return data.mediaInfo ?? null;
     } catch (err) {
-      if (err instanceof SeerrHttpError && err.status === 404) return null;
+      if (!requireTitle && err instanceof SeerrHttpError && err.status === 404) return null;
       throw err;
     }
   }
