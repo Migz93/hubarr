@@ -297,10 +297,12 @@ test("automatic Seerr import targets a single Plex account and respects mappings
       { mediaId: 3, requester: "502", userId: undefined }
     ]);
 
+    const retry = await service.triggerManualSeerrRequest(userId("retry"), "movie-6");
+    assert.equal(retry.outcome, "created");
     await service.runSeerrRequestSync();
     assert.deepEqual(imports, [["11"], ["13"]]);
     assert.equal(db.getSeerrUserLink(userId("retry"))?.effectiveSeerrUserId, 504);
-    assert.equal(db.getSeerrRequestState(userId("retry"), "movie-6")?.outcome, "created");
+    assert.equal(db.getSeerrRequestState(userId("retry"), "movie-6")?.outcome, "already_available");
     assert.equal(requests.at(-1)?.requester, "504");
 
     // Saving another setting on the same connection must retain the account

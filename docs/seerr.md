@@ -159,7 +159,10 @@ Request sync refreshes cached Seerr state for eligible users as it processes mis
 
 The Watchlists and Dashboard item modals show per-user Seerr badges. A **Request**
 or **Retry** button calls `POST /api/watchlists/request`, which invokes
-`checkAndRequest()` directly and updates the stored state for that user+item.
+`checkAndRequest()` directly for linked users and updates the stored state for
+that user+item. Eligible unlinked users with automatic Plex import enabled
+use the same queued import and request flow as the Seerr Request Sync job,
+including a History entry.
 
 ---
 

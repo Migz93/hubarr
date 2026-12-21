@@ -79,7 +79,7 @@ type SeerrRequestSyncScope =
   | { mode: "all"; triggeredBy: "manual" | "full" }
   | { mode: "all"; triggeredBy: "settings"; settingsRevision: string | null }
   | { mode: "user"; userId: number; triggeredBy: "user" }
-  | { mode: "items"; userId: number; items: WatchlistItem[]; triggeredBy: "rss" };
+  | { mode: "items"; userId: number; items: WatchlistItem[]; triggeredBy: "rss" | "manual" };
 
 type SeerrRequestProcessingOptions = {
   requireAutoRequest: boolean;
@@ -3885,7 +3885,9 @@ export class HubarrServices {
     }
 
     const link = this.db.getSeerrUserLink(userId);
-    if (!link?.effectiveSeerrUserId) {
+    const canImport = seerrSettings.autoImportPlexUsers && link?.manualSeerrUserId == null &&
+      (link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled);
+    if (!link?.effectiveSeerrUserId && !canImport) {
       throw new Error("This user has no Seerr mapping. Set one in the Users page first.");
     }
 
@@ -3902,6 +3904,17 @@ export class HubarrServices {
     const tmdbId = extractTmdbId(item.guids ?? []);
     if (!tmdbId) {
       throw new Error("Cannot determine TMDB ID from this item's Plex metadata. No request submitted.");
+    }
+
+    if (!link?.effectiveSeerrUserId) {
+      // The same queued sync path handles user import and records the attempt
+      // in History when the owner clicks Request or Retry for an unlinked user.
+      await this.runSeerrRequestSync({ mode: "items", userId, items: [item], triggeredBy: "manual" });
+      const state = this.db.getSeerrRequestState(userId, plexItemId);
+      if (!state?.outcome || state.outcome === "skipped_unlinked_user" || state.outcome === "skipped_missing_ids") {
+        throw new Error("This user could not be linked to Seerr. Check their automatic request settings and sync history.");
+      }
+      return { outcome: state.outcome, seerrRequestId: state.seerrRequestId, error: state.lastError ?? undefined };
     }
 
     const requesterSeerrUserId = link.effectiveSeerrUserId;
