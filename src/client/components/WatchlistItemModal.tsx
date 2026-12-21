@@ -31,7 +31,8 @@ const OUTCOME_PRIORITY = ["created", "already_requested", "already_available", "
 
 function getBestSeerrState(states: SeerrRequestStateView[]): SeerrRequestStateView | null {
   for (const outcome of OUTCOME_PRIORITY) {
-    const found = states.find(s => s.outcome === outcome);
+    const found = states.find((state) => state.outcome === outcome && state.seerrRequestId !== null)
+      ?? states.find((state) => state.outcome === outcome);
     if (found) return found;
   }
   return null;
