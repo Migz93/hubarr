@@ -194,37 +194,43 @@ export class SeerrIntegration {
   // ---------------------------------------------------------------------------
 
   async getUsers(take = 100, skip = 0): Promise<SeerrUser[]> {
-    const startSkip = skip;
-    const data = await this.get<SeerrUsersListResponse>(`/user?take=${take}&skip=${skip}`);
-    const results = data.results ?? [];
-
-    const users: SeerrUser[] = results.map((u) => ({
-      id: u.id,
-      email: u.email ?? "",
-      username: u.username ?? null,
-      displayName: u.displayName ?? null,
-      plexUsername: u.plexUsername ?? null,
-      plexId: u.plexId ?? null
-    }));
-
-    // Paginate if there are more users
-    const pages = data.pageInfo?.pages ?? 1;
-    if (pages > 1) {
-      for (let page = 2; page <= pages; page++) {
-        const nextData = await this.get<SeerrUsersListResponse>(`/user?take=${take}&skip=${startSkip + (page - 1) * take}`);
-        for (const u of nextData.results ?? []) {
-          users.push({
-            id: u.id,
-            email: u.email ?? "",
-            username: u.username ?? null,
-            displayName: u.displayName ?? null,
-            plexUsername: u.plexUsername ?? null,
-            plexId: u.plexId ?? null
-          });
+    const users: SeerrUser[] = [];
+    const seenIds = new Set<number>();
+    const appendPage = (data: SeerrUsersListResponse) => {
+      if (!Array.isArray(data?.results)) throw new Error("Seerr returned an invalid user list.");
+      for (const user of data.results) {
+        if (!user || !Number.isSafeInteger(user.id) || user.id <= 0 || seenIds.has(user.id)) {
+          throw new Error("Seerr returned an invalid or duplicate user identity.");
         }
+        seenIds.add(user.id);
+        users.push({
+          id: user.id,
+          email: user.email ?? "",
+          username: user.username ?? null,
+          displayName: user.displayName ?? null,
+          plexUsername: user.plexUsername ?? null,
+          plexId: user.plexId ?? null
+        });
       }
-    }
+    };
 
+    const data = await this.get<SeerrUsersListResponse>(`/user?take=${take}&skip=${skip}`);
+    appendPage(data);
+    const pages = data.pageInfo ? data.pageInfo.pages : 1;
+    if (!Number.isSafeInteger(pages) || pages < 0 || (pages === 0 && users.length > 0) ||
+        (pages > 1 && users.length === 0)) throw new Error("Seerr returned invalid user pagination.");
+
+    for (let page = 2; page <= pages; page++) {
+      const nextData = await this.get<SeerrUsersListResponse>(`/user?take=${take}&skip=${skip + (page - 1) * take}`);
+      appendPage(nextData);
+      if (nextData.results.length === 0) throw new Error("Seerr returned an incomplete user list.");
+    }
+    // Seerr reports total results across pages. If the total changes while we
+    // paginate, retry rather than treating a partial list as authoritative.
+    const expected = data.pageInfo?.results ?? data.pageInfo?.count;
+    if (skip === 0 && expected !== undefined && (!Number.isSafeInteger(expected) || users.length !== expected)) {
+      throw new Error("Seerr returned an incomplete user list.");
+    }
     return users;
   }
 

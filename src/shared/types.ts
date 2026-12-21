@@ -430,7 +430,7 @@ export interface PlexConfigPayload {
 // Seerr integration
 // ---------------------------------------------------------------------------
 
-export type SeerrMappingStatus = "manual" | "auto" | "unlinked" | "ambiguous" | "missing";
+export type SeerrMappingStatus = "manual" | "manual_pending" | "auto" | "unlinked" | "ambiguous" | "missing";
 
 export type SeerrRequestOutcome =
   | "created"
@@ -460,6 +460,7 @@ export interface SeerrUserLink {
   mappingStatus: SeerrMappingStatus;
   autoRequestEnabledOverride: boolean | null;
   autoRequestEnabled: boolean;
+  connectionId?: string | null;
 }
 
 /** Per-user per-item Seerr request state. */

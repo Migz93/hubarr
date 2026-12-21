@@ -567,6 +567,7 @@ function EditModal({
   const [seerrLink, setSeerrLink] = useState<SeerrUserLink | null>(null);
   const [seerrUsers, setSeerrUsers] = useState<SeerrUser[]>([]);
   const [manualSeerrUserId, setManualSeerrUserId] = useState<number | null>(null);
+  const [seerrMappingChanged, setSeerrMappingChanged] = useState(false);
   const [autoRequestEnabledOverride, setAutoRequestEnabledOverride] = useState<boolean | null>(null);
   // Only PATCH Seerr fields on save when the link preload succeeded — prevents wiping existing
   // server-side mappings with local defaults if the fetch fails.
@@ -598,6 +599,7 @@ function EditModal({
         if (!isCurrentRequest()) return;
         setSeerrLink(link);
         setManualSeerrUserId(link.manualSeerrUserId);
+        setSeerrMappingChanged(false);
         setAutoRequestEnabledOverride(link.autoRequestEnabledOverride);
         setSeerrLinkLoaded(true);
       })
@@ -644,7 +646,7 @@ function EditModal({
 
       if (seerrEnabled && seerrLinkLoaded) {
         await apiPatch<SeerrUserLink>(`/api/users/${user.id}/seerr`, {
-          manualSeerrUserId,
+          ...(seerrMappingChanged && { manualSeerrUserId, connectionId: seerrLink?.connectionId ?? null }),
           autoRequestEnabledOverride
         });
       }
@@ -907,9 +909,16 @@ function EditModal({
                       </div>
                     )}
                     <SelectInput
-                      value={manualSeerrUserId?.toString() ?? "auto"}
-                      onChange={(value) => setManualSeerrUserId(value === "auto" ? null : Number(value))}
+                      value={seerrLink?.mappingStatus === "manual_pending" && !seerrMappingChanged
+                        ? "pending" : manualSeerrUserId?.toString() ?? "auto"}
+                      onChange={(value) => {
+                        setManualSeerrUserId(value === "auto" ? null : Number(value));
+                        setSeerrMappingChanged(true);
+                      }}
                     >
+                      {seerrLink?.mappingStatus === "manual_pending" && (
+                        <option value="pending" disabled>Confirm mapping for current Seerr connection</option>
+                      )}
                       <option value="auto">
                         Automatic{autoMatchedSeerrUser ? ` (${autoMatchedSeerrUser.displayName ?? autoMatchedSeerrUser.username ?? autoMatchedSeerrUser.email})` : ""}
                       </option>

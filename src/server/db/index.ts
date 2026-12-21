@@ -494,7 +494,10 @@ export class HubarrDatabase {
   }
 
   updateSeerrSettings(patch: Partial<SeerrStoredSettings>): void {
-    settingsRepo.updateSeerrSettings(this.db, patch);
+    this.db.transaction(() => {
+      settingsRepo.updateSeerrSettings(this.db, patch);
+      if (patch.mappingRefreshRequired) seerrRepo.invalidateSeerrConnectionState(this.db);
+    })();
   }
 
   // -------------------------------------------------------------------------

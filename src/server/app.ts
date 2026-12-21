@@ -1737,7 +1737,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
           autoRequestEnabledOverride: null,
           autoRequestEnabled: globalAutoRequestEnabled
         };
-    res.json(response);
+    res.json({ ...response, connectionId: db.getSeerrSettings().mappingRefreshId ?? null });
   });
 
   /** Update Seerr link for a user (manual override or auto-request toggle) */
@@ -1746,6 +1746,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     const body = req.body as {
       manualSeerrUserId?: unknown;
       autoRequestEnabledOverride?: unknown;
+      connectionId?: unknown;
     };
 
     // Validate autoRequestEnabledOverride — must be boolean or null, not a string/number coercible value
@@ -1777,6 +1778,14 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       return;
     }
 
+    const existing = db.getSeerrUserLink(userId);
+    const connectionId = db.getSeerrSettings().mappingRefreshId ?? null;
+    if ("manualSeerrUserId" in body &&
+        (("connectionId" in body && body.connectionId !== connectionId) ||
+          (existing?.mappingStatus === "manual_pending" && !("connectionId" in body)))) {
+      res.status(409).json({ error: "Seerr connection changed. Reload the user and confirm the mapping." });
+      return;
+    }
     const updated = db.upsertSeerrUserLink({
       userId,
       ...("manualSeerrUserId" in body && { manualSeerrUserId: manualSeerrUserId ?? null }),
@@ -1797,6 +1806,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     const globalAutoRequestEnabled = db.getSeerrSettings().autoRequestEnabled;
     res.json({
       ...updated,
+      connectionId,
       autoRequestEnabled: updated.autoRequestEnabledOverride ?? globalAutoRequestEnabled
     });
   });

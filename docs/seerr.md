@@ -56,7 +56,8 @@ Each Hubarr user can be linked to a Seerr user. The link is stored in
 | Status | Meaning |
 |---|---|
 | `auto` | Matched automatically by username |
-| `manual` | Manually overridden in the Users edit modal |
+| `manual` | Manually overridden in the Users edit modal, including explicit No User Selected |
+| `manual_pending` | A previous manual mapping requires confirmation after a Seerr connection change |
 | `unlinked` | No match found and no manual override |
 
 ### Auto-matching priority
@@ -85,8 +86,12 @@ In the Users edit modal, when Seerr is enabled a **Seerr** tab appears with:
 The modal uses the normal **Save Changes** button to persist both user settings
 and Seerr mapping changes.
 
-The `effective_seerr_user_id` stored in the DB is always the manual override if
-one is set, otherwise the auto-matched user.
+The effective mapping uses a confirmed manual override when one is set,
+otherwise the auto-matched user. Switching the Seerr connection, changing the
+API key, or re-enabling the integration requires reconfirming positive manual
+mappings in the Users edit modal, since Seerr record IDs belong to an instance.
+Explicit no-user choices and request preferences are preserved. Cached request
+state is cleared for the new connection, while sync history remains available.
 
 When a saved mapping becomes linked, Hubarr clears stale
 `skipped_unlinked_user` request states for that Hubarr user. This lets the

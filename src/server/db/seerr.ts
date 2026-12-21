@@ -58,8 +58,12 @@ export interface UpsertSeerrUserLinkInput {
 
 function computeEffectiveAndStatus(
   manual: number | null,
-  autoMatched: number | null
+  autoMatched: number | null,
+  manualPending: boolean
 ): { effectiveSeerrUserId: number | null; mappingStatus: SeerrMappingStatus } {
+  if (manualPending) {
+    return { effectiveSeerrUserId: null, mappingStatus: "manual_pending" };
+  }
   if (manual === NO_SEERR_USER_SELECTED) {
     return { effectiveSeerrUserId: null, mappingStatus: "manual" };
   }
@@ -81,7 +85,8 @@ export function upsertSeerrUserLink(db: Database.Database, input: UpsertSeerrUse
       ? (input.autoRequestEnabledOverride ?? null)
       : (existing?.autoRequestEnabledOverride ?? null);
 
-  const { effectiveSeerrUserId, mappingStatus } = computeEffectiveAndStatus(manual, autoMatched);
+  const manualPending = existing?.mappingStatus === "manual_pending" && !("manualSeerrUserId" in input);
+  const { effectiveSeerrUserId, mappingStatus } = computeEffectiveAndStatus(manual, autoMatched, manualPending);
   const now = new Date().toISOString();
 
   db.prepare(`
@@ -116,6 +121,27 @@ export function upsertSeerrUserLink(db: Database.Database, input: UpsertSeerrUse
     autoRequestEnabledOverride,
     autoRequestEnabled: autoRequestEnabledOverride ?? globalAutoRequestEnabled
   };
+}
+
+/**
+ * Seerr record IDs are specific to the connection. Invalidate automatic IDs
+ * and require an explicit choice for prior positive manual mappings, keeping
+ * existing no-user selections and request preferences intact.
+ */
+export function invalidateSeerrConnectionState(db: Database.Database): void {
+  db.prepare(`
+    UPDATE seerr_user_links
+    SET auto_matched_seerr_user_id = NULL,
+        effective_seerr_user_id = NULL,
+        mapping_status = CASE
+          WHEN manual_seerr_user_id > 0 OR mapping_status = 'manual_pending' THEN 'manual_pending'
+          WHEN manual_seerr_user_id = ? THEN 'manual'
+          ELSE 'unlinked'
+        END,
+        manual_seerr_user_id = CASE WHEN manual_seerr_user_id > 0 THEN ? ELSE manual_seerr_user_id END,
+        updated_at = ?
+  `).run(NO_SEERR_USER_SELECTED, NO_SEERR_USER_SELECTED, new Date().toISOString());
+  db.prepare("DELETE FROM seerr_request_state").run();
 }
 
 export function deleteSeerrUserLink(db: Database.Database, userId: number): void {

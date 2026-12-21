@@ -3927,7 +3927,7 @@ export class HubarrServices {
         if (!connectionIsCurrent()) return;
         const currentLink = this.db.getSeerrUserLink(friend.id);
         if ((!options.manualRequest && !(currentLink?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled)) ||
-            (currentLink?.mappingStatus === "manual" && !currentLink.effectiveSeerrUserId)) return;
+            (currentLink?.manualSeerrUserId != null && !currentLink.effectiveSeerrUserId)) return;
 
         if (options.manualRequest && !currentLink?.effectiveSeerrUserId && !mappingError) {
           // The modal displays Retry for failed attempts. A missing account
@@ -4108,6 +4108,9 @@ export class HubarrServices {
     }
     const link = this.db.getSeerrUserLink(userId);
     const canResolveMapping = link?.manualSeerrUserId == null;
+    if (link?.mappingStatus === "manual_pending") {
+      throw new Error("The Seerr connection changed. Confirm this user's mapping in the Users page first.");
+    }
     if (!link?.effectiveSeerrUserId && !canResolveMapping) {
       throw new Error("This user has no Seerr mapping. Set one in the Users page first.");
     }

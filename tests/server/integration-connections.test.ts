@@ -165,6 +165,20 @@ test("integration routes return connection metadata and recover from unreadable 
   await request(`/api/users/${watchlistUser.id}/seerr`, "PATCH", { manualSeerrUserId: null });
   assert.equal((await request(stateRoute)).data[0].canResolveMapping, true);
 
+  const mappingRoute = `/api/users/${watchlistUser.id}/seerr`;
+  const originalLink = (await request(mappingRoute)).data;
+  assert.equal((await request(mappingRoute, "PATCH", { manualSeerrUserId: 5, connectionId: originalLink.connectionId })).status, 200);
+  db.updateSeerrSettings({ mappingRefreshRequired: true });
+  const pending = (await request(mappingRoute)).data;
+  assert.equal(pending.mappingStatus, "manual_pending");
+  assert.equal(pending.effectiveSeerrUserId, null);
+  assert.equal((await request(mappingRoute, "PATCH", { manualSeerrUserId: 5, connectionId: originalLink.connectionId })).status, 409);
+  assert.equal((await request(mappingRoute, "PATCH", { autoRequestEnabledOverride: false })).data.mappingStatus, "manual_pending");
+  const confirmed = await request(mappingRoute, "PATCH", { manualSeerrUserId: 6, connectionId: pending.connectionId });
+  assert.equal(confirmed.status, 200);
+  assert.equal(confirmed.data.effectiveSeerrUserId, 6);
+  assert.equal(confirmed.data.autoRequestEnabledOverride, false);
+
   assert.deepEqual((await request("/api/settings/seerr/test", "POST", {})).data, { ok: true, version: "3.1", userCount: 1 });
   assert.equal(calls.at(-1)?.token, seerr.apiKey);
 
