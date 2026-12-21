@@ -207,6 +207,11 @@ test("integration routes return connection metadata and recover from unreadable 
   assert.equal(wrongTitle.status, 409);
   const wrongType = await request("/api/watchlists/request", "POST", { userId: watchlistUser.id, plexItemId: metadataItem.plexItemId, mediaType: "show", tmdbId: 42 });
   assert.equal(wrongType.status, 409);
+  db.upsertWatchlistItem(watchlistUser.id, { ...metadataItem, type: "show", guids: ["tmdb://42"] });
+  assert.equal(db.getWatchlistItem(watchlistUser.id, metadataItem.plexItemId)?.type, "show");
+  const staleMovie = await request("/api/watchlists/request", "POST", { userId: watchlistUser.id, plexItemId: metadataItem.plexItemId, mediaType: "movie", tmdbId: 42 });
+  assert.equal(staleMovie.status, 409);
+  db.upsertWatchlistItem(watchlistUser.id, { ...metadataItem, guids: ["tmdb://42"] });
   assert.equal(calls.length, callsBeforeWrongTitle);
   assert.deepEqual((await eligibility()).data.states, []);
   assert.ok((await eligibility()).data.eligibleUserIds.includes(watchlistUser.id));

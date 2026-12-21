@@ -317,25 +317,35 @@ export function deleteWatchlistItem(db: Database.Database, userId: number, plexI
 
 export function upsertWatchlistItem(db: Database.Database, userId: number, item: WatchlistItem): void {
   const discoverKey = item.discoverKey ?? null;
-  db.prepare(`
-    INSERT INTO watchlist_cache (
-      user_id, plex_item_id, title, type, year, thumb, source, added_at, matched_rating_key, raw_payload, discover_key
-    )
-    VALUES (@userId, @plexItemId, @title, @type, @year, @thumb, @source, @addedAt, @matchedRatingKey, @rawPayload, @discoverKey)
-    ON CONFLICT(user_id, plex_item_id) DO UPDATE SET
-      title = excluded.title,
-      year = excluded.year,
-      thumb = excluded.thumb,
-      matched_rating_key = COALESCE(excluded.matched_rating_key, matched_rating_key),
-      source = excluded.source,
-      raw_payload = excluded.raw_payload,
-      discover_key = COALESCE(excluded.discover_key, discover_key),
-      added_at = CASE
-        WHEN added_at = '2001-01-01T00:00:00.000Z' THEN excluded.added_at
-        ELSE added_at
-      END
-  `).run({ userId, ...item, rawPayload: JSON.stringify(item), discoverKey });
-  upsertMediaItemIdentifiers(db, item);
+  db.transaction(() => {
+    db.prepare(`
+      DELETE FROM seerr_request_state
+      WHERE user_id = @userId AND plex_item_id = @plexItemId
+        AND EXISTS (SELECT 1 FROM watchlist_cache w
+          WHERE w.user_id = @userId AND w.plex_item_id = @plexItemId AND w.type <> @type)
+    `).run({ userId, plexItemId: item.plexItemId, type: item.type });
+    db.prepare(`
+      INSERT INTO watchlist_cache (
+        user_id, plex_item_id, title, type, year, thumb, source, added_at, matched_rating_key, raw_payload, discover_key
+      )
+      VALUES (@userId, @plexItemId, @title, @type, @year, @thumb, @source, @addedAt, @matchedRatingKey, @rawPayload, @discoverKey)
+      ON CONFLICT(user_id, plex_item_id) DO UPDATE SET
+        title = excluded.title,
+        type = excluded.type,
+        year = excluded.year,
+        thumb = excluded.thumb,
+        matched_rating_key = CASE WHEN watchlist_cache.type <> excluded.type THEN excluded.matched_rating_key
+          ELSE COALESCE(excluded.matched_rating_key, matched_rating_key) END,
+        source = excluded.source,
+        raw_payload = excluded.raw_payload,
+        discover_key = COALESCE(excluded.discover_key, discover_key),
+        added_at = CASE
+          WHEN added_at = '2001-01-01T00:00:00.000Z' THEN excluded.added_at
+          ELSE added_at
+        END
+    `).run({ userId, ...item, rawPayload: JSON.stringify(item), discoverKey });
+    upsertMediaItemIdentifiers(db, item);
+  })();
 }
 
 export function replaceWatchlistItems(db: Database.Database, userId: number, items: WatchlistItem[]): void {
