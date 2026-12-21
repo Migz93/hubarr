@@ -8,7 +8,18 @@ import { PlexIntegration } from "../../src/server/integrations/plex.js";
 import { HubarrServices } from "../../src/server/services.js";
 import type { ImageCacheService } from "../../src/server/image-cache.js";
 import { createTestDatabase } from "./test-db.js";
+import type { HubarrDatabase } from "../../src/server/db/index.js";
+import type { SeerrStoredSettings } from "../../src/server/db/settings.js";
 import { createCapturingLogger } from "./test-helpers.js";
+
+function saveSeerrFixture(db: HubarrDatabase, overrides: Partial<SeerrStoredSettings> = {}): void {
+  db.saveSeerrSettings({
+    enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+    autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
+    useServiceAccount: false, serviceAccountSeerrUserId: null,
+    ...overrides
+  });
+}
 
 function missingItem(id: string, title: string): WatchlistItem {
   return {
@@ -278,10 +289,7 @@ test("automatic Seerr import targets a single Plex account and respects mappings
       movieLibraryId: "movies",
       showLibraryId: "shows"
     });
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false, useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     const names = ["alice", "existing", "manual", "disabled", "unlinked", "retry", "available", "missingids", "impostor", "Hubarr"];
     db.upsertUsers(names.map((username) => ({
       plexUserId: `${username}-community-uuid`, username, displayName: username, avatarUrl: null
@@ -384,10 +392,7 @@ test("Seerr automatic import rechecks opt-outs after the existing-user lookup", 
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
 
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: false, autoImportPlexUsers: true, mappingRefreshRequired: false, useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db, { autoRequestEnabled: false });
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -422,10 +427,7 @@ test("Seerr rechecks an automatic request opt-out between titles for a newly lin
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
 
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false, useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -484,10 +486,7 @@ test("Seerr defers unresolved identity conflicts until Plex verification succeed
       serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
       movieLibraryId: "movies", showLibraryId: "shows"
     });
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false, useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -559,10 +558,7 @@ test("queued manual Seerr import reloads watchlist eligibility and reports only 
     assert.fail("No requests should be created");
   });
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false, useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([
       { plexUserId: "first", username: "alice", displayName: "Alice", avatarUrl: null },
       { plexUserId: "second", username: "bob", displayName: "Bob", avatarUrl: null }
@@ -728,10 +724,7 @@ test("Seerr does not import or request a title removed during identity lookup", 
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
 
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false, useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -817,10 +810,7 @@ test("a newly required Seerr mapping refresh prevents in-flight automatic and ma
     assert.fail("Must not use a mapping while connection refresh is pending");
   });
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: false, mappingRefreshRequired: false, useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db, { autoImportPlexUsers: false });
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -895,11 +885,7 @@ test("settings reconciliation clears obsolete unlinked states for manual request
     { id: 501, plexUsername: "alice", username: null, displayName: null, email: "" }
   ]);
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: false, autoImportPlexUsers: false, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db, { autoRequestEnabled: false, autoImportPlexUsers: false });
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -925,11 +911,7 @@ test("a Plex connection change during identity lookup prevents account import", 
       movieLibraryId: "movies", showLibraryId: "shows"
     };
     db.savePlexSettings(connection);
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -984,11 +966,7 @@ test("manual-only Seerr requests retry identity verification without importing n
       serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
       movieLibraryId: "movies", showLibraryId: "shows"
     });
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: false, autoImportPlexUsers: true, mappingRefreshRequired: true,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db, { autoRequestEnabled: false, mappingRefreshRequired: true });
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1078,11 +1056,7 @@ test("queued newly linked and direct manual requests share one Seerr submission 
     throw new SeerrHttpError(409, "Request already exists");
   });
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: false, autoImportPlexUsers: false, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db, { autoRequestEnabled: false, autoImportPlexUsers: false });
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1117,11 +1091,7 @@ test("a completed manual request retains its Seerr outcome if Plex availability 
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
 
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: false, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db, { autoImportPlexUsers: false });
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1156,11 +1126,7 @@ test("completed Seerr requests are reported without caching against a corrected 
   const movieStatus = t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
 
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: false, autoImportPlexUsers: false, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db, { autoRequestEnabled: false, autoImportPlexUsers: false });
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1223,11 +1189,7 @@ test("Seerr is rechecked before importing an account for a title requested durin
       serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
       movieLibraryId: "movies", showLibraryId: "shows"
     });
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1288,11 +1250,7 @@ test("a failed pre-import status lookup does not block later titles for the same
       serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
       movieLibraryId: "movies", showLibraryId: "shows"
     });
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1339,11 +1297,7 @@ test("a Seerr 404 for a movie or show cannot cause an account import", async (t)
       serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
       movieLibraryId: "movies", showLibraryId: "shows"
     });
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1469,11 +1423,7 @@ test("malformed Seerr user-list pages stop targeted import until a complete list
       serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
       movieLibraryId: "movies", showLibraryId: "shows"
     });
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1527,11 +1477,7 @@ test("an available movie cannot suppress importing for a show with the same TMDB
       serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
       movieLibraryId: "movies", showLibraryId: "shows"
     });
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1562,11 +1508,7 @@ test("a title removed during final status lookup does not suppress later request
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, mappingRefreshRequired: false, autoImportPlexUsers: true,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([
       { plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null },
       { plexUserId: "other-uuid", username: "bob", displayName: "Bob", avatarUrl: null }
@@ -1608,11 +1550,7 @@ test("an in-flight existing-title lookup cannot restore an opted-out unlinked us
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1641,11 +1579,7 @@ test("opting out after linking prevents a later title from caching stale termina
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: false, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db, { autoImportPlexUsers: false });
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1682,11 +1616,7 @@ test("a stale automatic lookup does not erase a newer manual request after autom
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1724,11 +1654,7 @@ test("a stale mapping lookup failure cannot overwrite a newer manual request", a
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: false, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db, { autoRequestEnabled: false });
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1764,11 +1690,7 @@ for (const delayedLookup of ["status", "mapping"]) {
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     try {
-      db.saveSeerrSettings({
-        enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-        autoRequestEnabled: true, autoImportPlexUsers: false, mappingRefreshRequired: false,
-        useServiceAccount: false, serviceAccountSeerrUserId: null
-      });
+      saveSeerrFixture(db, { autoImportPlexUsers: false });
       db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
       const [user] = db.listUsers();
       db.updateUser(user.id, { enabled: true });
@@ -1815,11 +1737,7 @@ test("removal of a skipped state during linking does not discard the pending tit
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: false, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db, { autoImportPlexUsers: false });
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1854,11 +1772,7 @@ test("queued missing-ID work cannot overwrite a newer request for corrected Plex
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: false, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db, { autoImportPlexUsers: false });
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -1887,11 +1801,7 @@ test("a grouped title requests against the selected owner's Plex watchlist ident
       serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
       movieLibraryId: "movies", showLibraryId: "shows"
     });
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([
       { plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null },
       { plexUserId: "bob-uuid", username: "bob", displayName: "Bob", avatarUrl: null }
@@ -1977,11 +1887,7 @@ test("an unresolved mapping does not erase a previously confirmed Seerr request"
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, mappingRefreshRequired: false, autoImportPlexUsers: true,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -2040,11 +1946,7 @@ test("opting out before queued user work preserves previous confirmed requests",
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([
       { plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null },
       { plexUserId: "bob-uuid", username: "bob", displayName: "Bob", avatarUrl: null }
@@ -2076,11 +1978,7 @@ test("linking a user for another title never attributes someone else's existing 
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   try {
     db.savePlexSettings({ serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server", movieLibraryId: "movies", showLibraryId: "shows" });
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -2119,11 +2017,7 @@ test("manual-only successful unattributed retry clears an obsolete failure", asy
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: false, autoImportPlexUsers: false, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db, { autoRequestEnabled: false, autoImportPlexUsers: false });
     db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
@@ -2148,11 +2042,7 @@ test("upgrading the mapping policy refreshes legacy local-only automatic mapping
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   const raw = new Database(path.join(dataDir, "hubarr.db"));
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: false, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db, { autoImportPlexUsers: false });
     raw.prepare("UPDATE settings SET value = json_remove(value, '$.mappingPolicyVersion') WHERE key = 'seerr'").run();
     db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
@@ -2205,11 +2095,7 @@ test("ambiguous owner metadata prevents automatic and manual Seerr requests or i
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([
       { plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null },
       { plexUserId: "bob-uuid", username: "bob", displayName: "Bob", avatarUrl: null }
@@ -2258,11 +2144,7 @@ test("an available equivalent Plex alias prevents importing or requesting for an
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   try {
-    db.saveSeerrSettings({
-      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
-      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
-      useServiceAccount: false, serviceAccountSeerrUserId: null
-    });
+    saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
     db.updateUser(user.id, { enabled: true });
