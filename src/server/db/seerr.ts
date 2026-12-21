@@ -261,20 +261,32 @@ const currentObservationSql = `(
 // discover key cannot make different known TMDB titles equivalent.
 function knownTmdbIdSql(plexItemIdSql: string): string {
   return `(
-    SELECT NULLIF(CAST(CASE
-      WHEN lower(g.value) LIKE 'tmdb://%' THEN substr(g.value, length('tmdb://') + 1)
-      ELSE substr(g.value, instr(lower(g.value), 'themoviedb://') + length('themoviedb://'))
-    END AS INTEGER), 0)
-    FROM watchlist_cache w
-    JOIN json_each(CASE WHEN json_valid(w.raw_payload) THEN w.raw_payload ELSE '{}' END, '$.guids') g
-    WHERE lower(w.plex_item_id) = lower(${plexItemIdSql})
-      AND g.type = 'text' AND (lower(g.value) LIKE 'tmdb://%' OR instr(lower(g.value), 'themoviedb://') > 0)
-    LIMIT 1
+    SELECT CASE COUNT(DISTINCT tmdb_id)
+      WHEN 0 THEN NULL WHEN 1 THEN MIN(tmdb_id) ELSE -1 END
+    FROM (
+      SELECT NULLIF(CAST(CASE
+        WHEN lower(g.value) LIKE 'tmdb://%' THEN substr(g.value, length('tmdb://') + 1)
+        ELSE substr(g.value, instr(lower(g.value), 'themoviedb://') + length('themoviedb://'))
+      END AS INTEGER), 0) AS tmdb_id
+      FROM watchlist_cache w
+      JOIN json_each(CASE WHEN json_valid(w.raw_payload) THEN w.raw_payload ELSE '{}' END, '$.guids') g
+      WHERE lower(w.plex_item_id) = lower(${plexItemIdSql})
+        AND g.type = 'text' AND (lower(g.value) LIKE 'tmdb://%' OR instr(lower(g.value), 'themoviedb://') > 0)
+    )
   )`;
 }
 
 function compatibleSeerrTmdbIds(targetIdSql: string, stateIdSql: string, stateTmdbSql: string): string {
-  return `COALESCE(${knownTmdbIdSql(targetIdSql)} = COALESCE(${stateTmdbSql}, ${knownTmdbIdSql(stateIdSql)}), 1)`;
+  // -1 identifies conflicting current owner metadata for the same Plex ID.
+  // Ambiguous titles must not inherit another owner's cached Seerr state.
+  return `(
+    SELECT CASE WHEN target_tmdb = -1 OR state_tmdb = -1 THEN 0
+      ELSE COALESCE(target_tmdb = state_tmdb, 1) END
+    FROM (
+      SELECT ${knownTmdbIdSql(targetIdSql)} AS target_tmdb,
+        COALESCE(${stateTmdbSql}, ${knownTmdbIdSql(stateIdSql)}) AS state_tmdb
+    )
+  )`;
 }
 
 function compatibleSeerrMediaTypes(targetIdSql: string, stateIdSql: string): string {

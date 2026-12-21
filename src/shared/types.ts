@@ -160,6 +160,7 @@ export interface WatchlistUser {
   userId: number;
   plexItemId: string;
   tmdbId: number | null;
+  mediaType: MediaType;
   displayName: string;
   avatarUrl: string | null;
   addedAt: string;

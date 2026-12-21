@@ -289,3 +289,30 @@ test("grouped views do not merge conflicting known TMDB IDs through a shared GUI
     cleanup();
   }
 });
+
+test("same Plex ID owners expose conflicting identities for the manual request guard", () => {
+  const { db, cleanup } = createTestDatabase();
+  try {
+    db.upsertUsers([
+      { plexUserId: "alice", username: "alice", displayName: "Alice", avatarUrl: null },
+      { plexUserId: "bob", username: "bob", displayName: "Bob", avatarUrl: null }
+    ]);
+    const [alice, bob] = db.listUsers();
+    db.updateUser(alice.id, { enabled: true });
+    db.updateUser(bob.id, { enabled: true });
+    const item = { plexItemId: "same-id", title: "Title", type: "movie" as const, year: 2024,
+      releaseDate: null, thumb: null, guids: ["tmdb://42"], discoverKey: "same-id",
+      source: "graphql" as const, addedAt: "2026-04-12T10:00:00.000Z", matchedRatingKey: null };
+    db.upsertWatchlistItem(alice.id, item);
+    db.upsertSeerrRequestState({ userId: alice.id, plexItemId: item.plexItemId, tmdbId: 42, outcome: "created", seerrRequestId: 92, effectiveSeerrUserId: 501 });
+    db.upsertWatchlistItem(bob.id, { ...item, guids: ["tmdb://99"] });
+    const group = db.getWatchlistGrouped({ page: 1, pageSize: 20 }).items[0];
+    assert.deepEqual(new Set(group.users.map((user) => user.tmdbId)), new Set([42, 99]));
+    const recent = db.buildDashboard().recentlyAdded[0];
+    assert.deepEqual(new Set(recent.users.map((user) => user.tmdbId)), new Set([42, 99]));
+    assert.deepEqual(db.listSeerrRequestStatesForItem(item.plexItemId), []);
+    assert.equal(db.listSeerrRequestedPlexItemIds([item.plexItemId]).size, 0);
+  } finally {
+    cleanup();
+  }
+});

@@ -546,6 +546,7 @@ export function getWatchlistGrouped(
         userId: itemUserId,
         plexItemId: item.userItemIds.get(itemUserId)!.plexItemId,
         tmdbId: item.userItemIds.get(itemUserId)!.tmdbId,
+        mediaType: item.userItemIds.get(itemUserId)!.mediaType,
         displayName: userLookup.get(itemUserId)?.displayName ?? `User ${itemUserId}`,
         avatarUrl: userLookup.get(itemUserId)?.avatarUrl ?? null,
         addedAt

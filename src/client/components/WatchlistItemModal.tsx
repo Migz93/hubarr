@@ -216,7 +216,9 @@ export function WatchlistItemModal({
 
   // --- Seerr dedup logic ---
   const canRequest = Boolean(seerrSettings?.enabled && !item.plexAvailable);
-  const seerrActionsReady = canRequest && seerrStateLoaded;
+  const ambiguousIdentity = new Set(item.users.flatMap((user) => user.tmdbId == null ? [] : [user.tmdbId])).size > 1 ||
+    item.users.some((user) => user.mediaType !== item.type);
+  const seerrActionsReady = canRequest && seerrStateLoaded && !ambiguousIdentity;
   const bestState = seerrActionsReady ? getBestSeerrState(seerrStates) : null;
   const hasGlobalTerminal = bestState !== null && TERMINAL_POSITIVE.has(bestState.outcome ?? "");
 
@@ -374,6 +376,9 @@ export function WatchlistItemModal({
               <div className="text-xs text-on-surface-variant mb-2">
                 On watchlist of {item.users.length} user{item.users.length !== 1 ? "s" : ""}
               </div>
+              {canRequest && ambiguousIdentity && (
+                <p className="mb-2 text-xs text-on-surface-variant">Plex metadata differs between watchlist users. Refresh watchlists before requesting this title.</p>
+              )}
               {requestNotice && (
                 <div role="status" className="mb-2 px-3 py-2 rounded-lg bg-success/10 text-success text-xs">{requestNotice}</div>
               )}

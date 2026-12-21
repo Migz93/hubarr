@@ -84,9 +84,10 @@ export interface WatchlistRequestAlias {
   plexItemId: string;
   addedAt: string;
   tmdbId: number | null;
+  mediaType: MediaType;
 }
 
-export function watchlistRequestAlias(row: { plexItemId: string; addedAt: string; rawPayload: string }): WatchlistRequestAlias {
+export function watchlistRequestAlias(row: { plexItemId: string; addedAt: string; rawPayload: string; type: string }): WatchlistRequestAlias {
   let tmdbId: number | null = null;
   try {
     const payload = JSON.parse(row.rawPayload) as Partial<WatchlistItem>;
@@ -94,7 +95,7 @@ export function watchlistRequestAlias(row: { plexItemId: string; addedAt: string
   } catch {
     // A malformed payload is not requestable.
   }
-  return { plexItemId: row.plexItemId, addedAt: row.addedAt, tmdbId };
+  return { plexItemId: row.plexItemId, addedAt: row.addedAt, tmdbId, mediaType: row.type as MediaType };
 }
 
 export function preferredWatchlistRequestAlias(

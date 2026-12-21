@@ -240,6 +240,7 @@ export function buildDashboard(db: Database.Database): DashboardResponse {
       userId: row.userId,
       plexItemId: row.plexItemId,
       tmdbId: requestAlias.tmdbId,
+      mediaType: requestAlias.mediaType,
       displayName: row.userDisplayName,
       avatarUrl: row.userAvatarUrl,
       addedAt: row.addedAt
@@ -286,6 +287,7 @@ export function buildDashboard(db: Database.Database): DashboardResponse {
       );
       existingUser.plexItemId = preferred.plexItemId;
       existingUser.tmdbId = preferred.tmdbId;
+      existingUser.mediaType = preferred.mediaType;
       if (user.addedAt > existingUser.addedAt) existingUser.addedAt = user.addedAt;
     }
 
