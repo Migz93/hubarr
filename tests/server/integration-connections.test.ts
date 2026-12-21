@@ -230,7 +230,10 @@ test("integration routes return connection metadata and recover from unreadable 
   assert.equal(groupedState.data.states.find((state: { userId: number }) => state.userId === otherUser.id)?.seerrRequestId, 999);
   db.upsertWatchlistItem(otherUser.id, { ...metadataItem, plexItemId: "owner-alias-99", guids: ["tmdb://100"] });
   db.upsertSeerrRequestState({ userId: otherUser.id, plexItemId: "owner-alias-99", tmdbId: 100, outcome: "created", seerrRequestId: 100 });
-  assert.equal((await request(`/api/watchlists/seerr-state?plexItemId=representative-99&includeEligibility=true&ownerItems=${groupedOwnerItems}`)).status, 409);
+  const groupedRequest = `/api/watchlists/seerr-state?plexItemId=representative-99&includeEligibility=true&ownerItems=${groupedOwnerItems}`;
+  assert.equal((await request(groupedRequest)).status, 409);
+  db.deleteWatchlistItem(watchlistUser.id, "representative-99");
+  assert.equal((await request(groupedRequest)).status, 409);
 
   const validAlias = { ...metadataItem, plexItemId: "valid-123", guids: ["imdb://tt123", "tmdb://123", "tmdb://9007199254740992", "tmdb://-1"] };
   const missingAlias = { ...metadataItem, plexItemId: "missing-123", guids: ["imdb://tt123"] };

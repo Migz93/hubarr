@@ -476,7 +476,7 @@ test("Seerr automatic import rechecks opt-outs after the existing-user lookup", 
 });
 
 
-test("Seerr rechecks an automatic request opt-out between titles for a newly linked user", async (t) => {
+test("newly linked user opt-out stops later titles", async (t) => {
   const { db, service } = createSeerrFixture(t);
 
   saveSeerrFixture(db);
@@ -733,7 +733,7 @@ test("connection changes stop queued requests pending mapping refresh", async (t
   assert.deepEqual(requests, [501, 801, 802]);
 });
 
-test("Seerr does not import or request a title removed during identity lookup", async (t) => {
+test("removed title stops import and request", async (t) => {
   const { db, service } = createSeerrFixture(t);
 
   saveSeerrFixture(db);
@@ -849,7 +849,7 @@ test("legacy automatic service-account links are refreshed before a manual reque
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 507);
 });
 
-test("settings reconciliation clears obsolete unlinked states for manual requests", async (t) => {
+test("mapping reconciliation clears obsolete unlinked state", async (t) => {
   const { db, service } = createSeerrFixture(t);
   const lookup = mockAliceSeerrAccount(t, db);
   mockMissingMovie(t);
@@ -868,7 +868,7 @@ test("settings reconciliation clears obsolete unlinked states for manual request
   assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
 });
 
-test("a Plex connection change during identity lookup prevents account import", async (t) => {
+test("Plex connection change stops account import", async (t) => {
   const { db, service } = createSeerrFixture(t);
 
   const connection = {
@@ -1832,7 +1832,7 @@ test("watchlist replacement invalidates an old request when media identity chang
   assert.equal(db.getSeerrRequestState(user.id, movie.plexItemId), null);
 });
 
-test("ambiguous owner metadata prevents automatic and manual Seerr requests or imports", async (t) => {
+test("ambiguous metadata prevents Seerr requests and imports", async (t) => {
   const { db, service } = createSeerrFixture(t);
   saveSeerrFixture(db);
   const [alice, bob] = seedEnabledAliceAndBob(db);

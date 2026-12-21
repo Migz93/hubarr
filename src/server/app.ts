@@ -1871,7 +1871,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     const representative = Array.from(selectedItems.keys(), (id) => db.getWatchlistItem(id, plexItemId)).find(Boolean);
     const titles = [...selectedItems.values(), ...(representative ? [representative] : [])];
     const tmdbIds = new Set(titles.flatMap((item) => extractTmdbIds(item.guids ?? [])));
-    if (tmdbIds.size > 1 || new Set(titles.map((item) => item.type)).size > 1) {
+    if ((Object.keys(ownerItems).length > 0 && !representative) || tmdbIds.size > 1 || new Set(titles.map((item) => item.type)).size > 1) {
       res.status(409).json({ error: "Watchlist media identity changed. Reload the watchlist and try again." });
       return;
     }
