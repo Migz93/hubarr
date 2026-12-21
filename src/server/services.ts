@@ -3775,6 +3775,17 @@ export class HubarrServices {
     let mappingError: string | null = null;
     let mappingAttempted = false;
 
+    const adoptNewRequester = () => {
+      if (requesterSeerrUserId) return;
+      const currentRequester = this.db.getSeerrUserLink(friend.id)?.effectiveSeerrUserId;
+      if (!currentRequester) return;
+      mappingError = null;
+      requesterSeerrUserId = currentRequester;
+      executionSeerrUserId = seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
+        ? seerrSettings.serviceAccountSeerrUserId
+        : requesterSeerrUserId;
+    };
+
     const statusOwnerCurrent = () => {
       const currentLink = this.db.getSeerrUserLink(friend.id);
       const currentUser = this.db.getUser(friend.id);
@@ -3856,6 +3867,7 @@ export class HubarrServices {
 
     for (const item of missingItems) {
       if (!connectionIsCurrent()) return;
+      adoptNewRequester();
       const tmdbId = extractTmdbId(item.guids ?? []);
 
       if (!tmdbId) {
@@ -3901,6 +3913,7 @@ export class HubarrServices {
           ? await seerr.getMovieStatus(tmdbId)
           : await seerr.getTvStatus(tmdbId);
       } catch (err) {
+        adoptNewRequester();
         if (!connectionIsCurrent() || !statusOwnerCurrent()) return;
         if (!this.getCurrentSeerrItem(friend.id, item) || !statusStateUnchanged()) continue;
         recordMediaLookupFailure(item, tmdbId, err instanceof Error ? err.message : String(err));
@@ -3909,6 +3922,7 @@ export class HubarrServices {
 
       // A status from the prior Seerr instance cannot establish current
       // availability or request state, including for manual-only users.
+      adoptNewRequester();
       if (!connectionIsCurrent() || !statusOwnerCurrent()) return;
       if (!this.getCurrentSeerrItem(friend.id, item) || !statusStateUnchanged()) continue;
       const evaluation = seerr.evaluateMediaInfo(mediaInfo, requesterSeerrUserId ?? 0);
@@ -3962,7 +3976,7 @@ export class HubarrServices {
 
         // A direct manual request can complete after the mapping lookup began.
         // Do not replace its outcome with an earlier mapping error or skip.
-        if (currentLink?.effectiveSeerrUserId) mappingError = null;
+        adoptNewRequester();
         if (this.db.getSeerrRequestState(friend.id, item.plexItemId)) {
           mappingAttempted = false;
           continue;
@@ -3996,7 +4010,6 @@ export class HubarrServices {
           continue;
         }
 
-        requesterSeerrUserId = currentLink?.effectiveSeerrUserId ?? null;
         if (!requesterSeerrUserId) {
           // Existing matching remains available with automatic imports disabled,
           // so unresolved accounts can be retried by future syncs.
@@ -4009,9 +4022,6 @@ export class HubarrServices {
           }, friend.id);
           continue;
         }
-        executionSeerrUserId = seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
-          ? seerrSettings.serviceAccountSeerrUserId
-          : requesterSeerrUserId;
       }
 
       // Settings and user mappings can change during any of the API reads above.
