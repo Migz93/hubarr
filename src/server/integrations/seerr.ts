@@ -261,9 +261,9 @@ export class SeerrIntegration {
     );
     if (byPlexUsername) return byPlexUsername;
 
-    // Priority 2: local username exact match
+    // Priority 2: local username exact match for accounts without a conflicting Plex identity.
     const byUsername = matchingUsers.find(
-      (u) => u.username?.trim().toLowerCase() === normalized
+      (u) => !u.plexUsername?.trim() && u.plexId == null && u.username?.trim().toLowerCase() === normalized
     );
     return byUsername ?? null;
   }

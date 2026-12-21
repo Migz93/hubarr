@@ -64,7 +64,7 @@ Each Hubarr user can be linked to a Seerr user. The link is stored in
 
 1. Verified numeric Plex account ID, when known
 2. Exact `plexUsername` match (case-insensitive)
-3. Exact local `username` match (case-insensitive)
+3. Exact local `username` match (case-insensitive), only for accounts without a Plex identity
 
 Hubarr resolves and remembers the numeric Plex ID when Seerr exposes Plex IDs.
 If Hubarr cannot verify the Plex account, it leaves the automatic mapping

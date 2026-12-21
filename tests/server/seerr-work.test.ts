@@ -187,6 +187,16 @@ test("disabling Seerr during a run prevents new requests for later users", async
 });
 
 
+test("Seerr local usernames cannot override a conflicting Plex identity", () => {
+  const conflicting = { id: 501, plexUsername: "bob", plexId: null, username: "alice", displayName: null, email: "" };
+  const local = { id: 502, plexUsername: null, plexId: null, username: "alice", displayName: null, email: "" };
+  assert.equal(SeerrIntegration.autoMatchUser([conflicting], "alice"), null);
+  assert.equal(SeerrIntegration.autoMatchUser([conflicting], "alice", "11"), null);
+  assert.equal(SeerrIntegration.autoMatchUser([{ ...local, plexId: 12 }], "alice"), null);
+  assert.equal(SeerrIntegration.autoMatchUser([conflicting, local], "alice")?.id, 502);
+  assert.equal(SeerrIntegration.autoMatchUser([conflicting], "bob")?.id, 501);
+});
+
 test("automatic Seerr import targets a single Plex account and respects mappings and request preferences", async (t) => {
   const { db, cleanup } = createTestDatabase();
   const { logger, entries } = createCapturingLogger();
