@@ -3779,7 +3779,8 @@ export class HubarrServices {
       // A manual-only unlinked observation has no automatic refresh path.
       // Return the live outcome via History without blocking future requests.
       const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
-      const confirmedRequest = !requesterSeerrUserId && previousState?.effectiveSeerrUserId &&
+      const confirmedRequest = previousState?.effectiveSeerrUserId &&
+        (!requesterSeerrUserId || requesterSeerrUserId === previousState.effectiveSeerrUserId) &&
         previousState.tmdbId === tmdbId && previousState.seerrRequestId != null &&
         mediaInfo?.requests?.some((request) => request.id === previousState.seerrRequestId &&
           (request.requestedBy?.id == null || request.requestedBy.id === previousState.effectiveSeerrUserId))
