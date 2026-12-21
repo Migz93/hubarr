@@ -5,7 +5,7 @@ import { buildGuidMergePlan, mergeRawPayloadGuids, preferredWatchlistRequestAlia
 import { getDiscoverKeyForPlexItemId, normalizeIdentifierValue, upsertMediaItemIdentifiers } from "./identifiers.js";
 import { clearUntrackedSeerrObservations, listSeerrRequestedPlexItemIds } from "./seerr.js";
 import { getAppSettings } from "./settings.js";
-import { extractTmdbId } from "../integrations/seerr.js";
+import { extractTmdbId, extractTmdbIds } from "../integrations/seerr.js";
 import type { Logger } from "../logger.js";
 
 type ItemSummaryRow = {
@@ -397,18 +397,20 @@ export function getWatchlistItem(db: Database.Database, userId: number, plexItem
 export function hasAvailableWatchlistAlias(db: Database.Database, userId: number, item: WatchlistItem): boolean {
   const tmdbId = extractTmdbId(item.guids ?? []);
   if (tmdbId === null) return false;
-  // A cheap early exit avoids traversing aliases for users with no matched
-  // items of this media type.
-  if (!db.prepare(`SELECT 1 FROM watchlist_cache
-    WHERE user_id = ? AND type = ? AND matched_rating_key IS NOT NULL LIMIT 1`).get(userId, item.type)) return false;
+  const trackAllUsers = Number(getAppSettings(db).trackAllUsers);
+  // Match the grouped watchlist availability across tracked owners, including
+  // an explicit manual action for an otherwise disabled owner.
+  if (!db.prepare(`SELECT 1 FROM watchlist_cache w JOIN users u ON u.id = w.user_id
+    WHERE (w.user_id = ? OR u.enabled = 1 OR ? = 1) AND w.type = ? AND w.matched_rating_key IS NOT NULL LIMIT 1`).get(userId, trackAllUsers, item.type)) return false;
 
   // Follow the owner's compatible identifiers, including IMDb-only aliases
   // and transitive matches. Exclude rows with conflicting known TMDB IDs so
   // an intermediate alias cannot bridge different titles.
   return Boolean(db.prepare(`
     WITH RECURSIVE owner_items AS MATERIALIZED (
-      SELECT plex_item_id, raw_payload, discover_key, matched_rating_key
-      FROM watchlist_cache WHERE user_id = ? AND type = ?
+      SELECT w.plex_item_id, w.raw_payload, w.discover_key, w.matched_rating_key
+      FROM watchlist_cache w JOIN users u ON u.id = w.user_id
+      WHERE (w.user_id = ? OR u.enabled = 1 OR ? = 1) AND w.type = ?
     ), raw_guids AS MATERIALIZED (
       SELECT w.plex_item_id, lower(g.value) AS identifier
       FROM owner_items w
@@ -445,7 +447,7 @@ export function hasAvailableWatchlistAlias(db: Database.Database, userId: number
     )
     SELECT 1 FROM compatible_items w JOIN reachable r ON r.plex_item_id = w.plex_item_id
     WHERE w.matched_rating_key IS NOT NULL LIMIT 1
-  `).get(userId, item.type, tmdbId, item.plexItemId));
+  `).get(userId, trackAllUsers, item.type, tmdbId, item.plexItemId));
 }
 
 export function hasConflictingWatchlistIdentity(db: Database.Database, item: WatchlistItem): boolean {
@@ -456,14 +458,18 @@ export function hasConflictingWatchlistIdentity(db: Database.Database, item: Wat
     FROM users u CROSS JOIN watchlist_cache w
     WHERE w.user_id = u.id AND w.plex_item_id = ?
   `).all(item.plexItemId) as Array<{ plexItemId: string; addedAt: string; type: string; rawPayload: string }>;
-  let tmdbId = extractTmdbId(item.guids ?? []);
+  const ids = new Set(extractTmdbIds(item.guids ?? []));
   for (const row of rows) {
     if (row.type !== item.type) return true;
-    const otherId = watchlistRequestAlias(row).tmdbId;
-    if (tmdbId !== null && otherId !== null && tmdbId !== otherId) return true;
-    tmdbId ??= otherId;
+    try {
+      const payload = JSON.parse(row.rawPayload) as Partial<WatchlistItem>;
+      if (Array.isArray(payload.guids)) for (const id of extractTmdbIds(payload.guids)) ids.add(id);
+    } catch {
+      // Unparseable metadata does not establish a conflicting identity.
+    }
+    if (ids.size > 1) return true;
   }
-  return false;
+  return ids.size > 1;
 }
 
 export function getWatchlistGrouped(

@@ -585,14 +585,20 @@ export class SeerrIntegration {
  * Extract a TMDB numeric ID from a list of Plex GUIDs.
  * Returns null if no tmdb:// GUID is found.
  */
-export function extractTmdbId(guids: string[]): number | null {
+export function extractTmdbIds(guids: string[]): number[] {
+  const ids = new Set<number>();
   for (const guid of guids) {
-    // Matches "tmdb://12345" or "com.plexapp.agents.themoviedb://12345?..."
+    if (typeof guid !== "string") continue;
     const match = guid.match(/^tmdb:\/\/(\d+)/i) ?? guid.match(/themoviedb:\/\/(\d+)/i);
     if (match?.[1]) {
-      const id = parseInt(match[1], 10);
-      if (!isNaN(id) && id > 0) return id;
+      const id = Number(match[1]);
+      if (Number.isSafeInteger(id) && id > 0) ids.add(id);
     }
   }
-  return null;
+  return [...ids];
+}
+
+export function extractTmdbId(guids: string[]): number | null {
+  const ids = extractTmdbIds(guids);
+  return ids.length === 1 ? ids[0] : null;
 }

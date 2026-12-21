@@ -12,6 +12,13 @@ import type { HubarrDatabase } from "../../src/server/db/index.js";
 import type { SeerrStoredSettings } from "../../src/server/db/settings.js";
 import { createCapturingLogger } from "./test-helpers.js";
 
+function savePlexFixture(db: HubarrDatabase): void {
+  db.savePlexSettings({
+    serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
+    movieLibraryId: "movies", showLibraryId: "shows"
+  });
+}
+
 function saveSeerrFixture(db: HubarrDatabase, overrides: Partial<SeerrStoredSettings> = {}): void {
   db.saveSeerrSettings({
     enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
@@ -482,10 +489,7 @@ test("Seerr defers unresolved identity conflicts until Plex verification succeed
   });
 
   try {
-    db.savePlexSettings({
-      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
-      movieLibraryId: "movies", showLibraryId: "shows"
-    });
+    savePlexFixture(db);
     saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
@@ -770,10 +774,7 @@ test("a username changed during connection reconciliation invalidates the old au
   });
 
   try {
-    db.savePlexSettings({
-      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
-      movieLibraryId: "movies", showLibraryId: "shows"
-    });
+    savePlexFixture(db);
     db.saveSeerrSettings({
       enabled: true, baseUrl: "http://new-seerr.test", apiKey: "fixture-key",
       autoRequestEnabled: true, autoImportPlexUsers: false, mappingRefreshRequired: true,
@@ -850,10 +851,7 @@ test("legacy automatic service-account links are refreshed before a manual reque
   });
 
   try {
-    db.savePlexSettings({
-      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
-      movieLibraryId: "movies", showLibraryId: "shows"
-    });
+    savePlexFixture(db);
     // Old data lacks the internal mapping refresh field.
     db.saveSeerrSettings({
       enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
@@ -962,10 +960,7 @@ test("manual-only Seerr requests retry identity verification without importing n
     return { id: 1 };
   });
   try {
-    db.savePlexSettings({
-      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
-      movieLibraryId: "movies", showLibraryId: "shows"
-    });
+    savePlexFixture(db);
     saveSeerrFixture(db, { autoRequestEnabled: false, mappingRefreshRequired: true });
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
@@ -1185,10 +1180,7 @@ test("Seerr is rechecked before importing an account for a title requested durin
     assert.fail("Must not request an already-requested title");
   });
   try {
-    db.savePlexSettings({
-      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
-      movieLibraryId: "movies", showLibraryId: "shows"
-    });
+    savePlexFixture(db);
     saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
@@ -1246,10 +1238,7 @@ test("a failed pre-import status lookup does not block later titles for the same
     return { id: 42 };
   });
   try {
-    db.savePlexSettings({
-      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
-      movieLibraryId: "movies", showLibraryId: "shows"
-    });
+    savePlexFixture(db);
     saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
@@ -1293,10 +1282,7 @@ test("a Seerr 404 for a movie or show cannot cause an account import", async (t)
     return { id: 42 };
   });
   try {
-    db.savePlexSettings({
-      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
-      movieLibraryId: "movies", showLibraryId: "shows"
-    });
+    savePlexFixture(db);
     saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
@@ -1344,10 +1330,7 @@ test("a replacement Seerr instance cannot reuse a stale manual mapping for an im
     return { id: tmdbId + 50 };
   });
   try {
-    db.savePlexSettings({
-      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
-      movieLibraryId: "movies", showLibraryId: "shows"
-    });
+    savePlexFixture(db);
     db.saveSeerrSettings({
       enabled: true, baseUrl: "http://old-seerr.test", apiKey: "fixture-key",
       autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
@@ -1419,10 +1402,7 @@ test("malformed Seerr user-list pages stop targeted import until a complete list
     requests.push(requester); return { id: 42 };
   });
   try {
-    db.savePlexSettings({
-      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
-      movieLibraryId: "movies", showLibraryId: "shows"
-    });
+    savePlexFixture(db);
     saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
@@ -1473,10 +1453,7 @@ test("an available movie cannot suppress importing for a show with the same TMDB
     return { id: 42 };
   });
   try {
-    db.savePlexSettings({
-      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
-      movieLibraryId: "movies", showLibraryId: "shows"
-    });
+    savePlexFixture(db);
     saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
@@ -1797,10 +1774,7 @@ test("a grouped title requests against the selected owner's Plex watchlist ident
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   try {
-    db.savePlexSettings({
-      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
-      movieLibraryId: "movies", showLibraryId: "shows"
-    });
+    savePlexFixture(db);
     saveSeerrFixture(db);
     db.upsertUsers([
       { plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null },
@@ -1977,7 +1951,7 @@ test("linking a user for another title never attributes someone else's existing 
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   try {
-    db.savePlexSettings({ serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server", movieLibraryId: "movies", showLibraryId: "shows" });
+    savePlexFixture(db);
     saveSeerrFixture(db);
     db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
     const [user] = db.listUsers();
@@ -2117,7 +2091,7 @@ test("ambiguous owner metadata prevents automatic and manual Seerr requests or i
 
     // An unambiguous alias for Alice's title must remain requestable even
     // though the conflicting Plex item sorts first for the same TMDB key.
-    db.savePlexSettings({ serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server", movieLibraryId: "movies", showLibraryId: "shows" });
+    savePlexFixture(db);
     db.upsertWatchlistItem(alice.id, { ...item, plexItemId: "z-alternate-42", title: "Z alternate" });
     const users: Awaited<ReturnType<SeerrIntegration["getUsers"]>> = [];
     t.mock.method(SeerrIntegration.prototype, "getUsers", async () => users);
@@ -2134,6 +2108,9 @@ test("ambiguous owner metadata prevents automatic and manual Seerr requests or i
     assert.equal(importUser.mock.callCount(), 1);
     assert.equal(createRequest.mock.callCount(), 1);
     assert.equal(db.getSeerrRequestState(alice.id, "z-alternate-42")?.seerrRequestId, 92);
+    db.upsertWatchlistItem(alice.id, { ...item, plexItemId: "conflicted-55", guids: ["tmdb://55", "tmdb://56"] });
+    await assert.rejects(service.triggerManualSeerrRequest(alice.id, "conflicted-55"), /metadata differs/);
+    assert.ok(db.hasConflictingWatchlistIdentity({ ...item, plexItemId: "conflicted-55", guids: ["tmdb://55", "tmdb://56"] }));
   } finally {
     cleanup();
   }
@@ -2145,8 +2122,12 @@ test("an available equivalent Plex alias prevents importing or requesting for an
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   try {
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
+    db.upsertUsers([
+      { plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null },
+      { plexUserId: "bob-uuid", username: "bob", displayName: "Bob", avatarUrl: null }
+    ]);
+    const [user, other] = db.listUsers();
+    db.updateUser(other.id, { enabled: true });
     db.updateUser(user.id, { enabled: true });
     const item = { ...missingItem("movie-42", "Missing alias"), guids: ["imdb://tt123", "tmdb://42"] };
     db.upsertWatchlistItem(user.id, item);
@@ -2164,6 +2145,14 @@ test("an available equivalent Plex alias prevents importing or requesting for an
     db.upsertWatchlistItem(user.id, { ...item, plexItemId: "bridge-42", discoverKey: "bridge-discover-42", guids: ["imdb://tt123", "tvdb://777"] });
     db.upsertWatchlistItem(user.id, { ...item, plexItemId: "available-42", discoverKey: "available-discover-42", guids: ["tvdb://777"], matchedRatingKey: "123" });
     await service.runSeerrRequestSync();
+    assert.equal(status.mock.callCount(), 0);
+    assert.equal(imported.mock.callCount(), 0);
+    assert.equal(created.mock.callCount(), 0);
+    db.deleteWatchlistItem(user.id, "available-42");
+    db.deleteWatchlistItem(user.id, "bridge-42");
+    db.upsertWatchlistItem(other.id, { ...item, plexItemId: "other-available-42", discoverKey: "other-available", matchedRatingKey: "456" });
+    await service.runSeerrRequestSync();
+    await assert.rejects(service.triggerManualSeerrRequest(user.id, item.plexItemId), /already available in Plex/);
     assert.equal(status.mock.callCount(), 0);
     assert.equal(imported.mock.callCount(), 0);
     assert.equal(created.mock.callCount(), 0);
