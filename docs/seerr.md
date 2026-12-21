@@ -68,8 +68,7 @@ Each Hubarr user can be linked to a Seerr user. The link is stored in
 Local-only Seerr accounts require a manual mapping. Hubarr refreshes legacy
 automatic mappings once and stores verified Plex IDs for future matching.
 Unverified accounts remain unlinked for retry. The dedicated service account
-is excluded from automatic matching. Conflicting numeric IDs cannot match by
-username; the first eligible exact username match is used.
+is excluded from automatic matching. Username-only matches require Plex identity verification.
 
 ### Manual override
 

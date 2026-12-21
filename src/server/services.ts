@@ -3549,7 +3549,7 @@ export class HubarrServices {
       let match = SeerrIntegration.autoMatchUser(seerrUsers, user.username, plexId);
       // Remember the independently verified Plex identity. Seerr's local user
       // IDs can change, while the Plex account ID is stable across imports.
-      if (hasPlexIds && (!plexId || (match && match.plexId !== Number(plexId)))) {
+      if ((hasPlexIds && !plexId) || (match && (!plexId || match.plexId !== Number(plexId)))) {
         try {
           plex ??= this.getPlexIntegration();
           const resolvedId = await plex.findSeerrPlexAccountId(user);
@@ -3649,7 +3649,7 @@ export class HubarrServices {
     const autoImportEnabled = settings.autoImportPlexUsers &&
       (this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? settings.autoRequestEnabled);
     if (!match && !autoImportEnabled && (plexId !== null || !hasPlexIds)) return;
-    if (!match || (hasPlexIds && (!plexId || match.plexId !== Number(plexId)))) {
+    if (!match || !plexId || match.plexId !== Number(plexId)) {
       const resolvedId = await this.getPlexIntegration().findSeerrPlexAccountId(friend);
       if (!canResolve()) return;
       if (!resolvedId) throw new Error("Could not resolve a Plex account ID with access to the configured server.");
