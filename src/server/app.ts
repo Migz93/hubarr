@@ -1836,6 +1836,18 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       res.status(400).json({ error: "plexItemId is required." });
       return;
     }
+    let ownerItems: Record<string, unknown> = {};
+    if (req.query.ownerItems !== undefined) {
+      try {
+        if (typeof req.query.ownerItems !== "string") throw new Error("Invalid owner items");
+        const parsed = JSON.parse(req.query.ownerItems) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid owner items");
+        ownerItems = parsed as Record<string, unknown>;
+      } catch {
+        res.status(400).json({ error: "ownerItems must be a JSON object." });
+        return;
+      }
+    }
     const mappingAllowsRequest = (userId: number) => {
       const link = db.getSeerrUserLink(userId);
       return link?.manualSeerrUserId == null || Boolean(link.effectiveSeerrUserId);
@@ -1843,8 +1855,11 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     const states = db.listSeerrRequestStatesForItem(plexItemId).filter((state) => {
       if (state.outcome !== "skipped_missing_ids") return true;
       const items = db.getWatchlistItems(state.userId);
-      const item = items.find((entry) => entry.plexItemId === state.plexItemId)
-        ?? items.find((entry) => entry.plexItemId === plexItemId);
+      const selectedItemId = ownerItems[String(state.userId)];
+      const item = typeof selectedItemId === "string"
+        ? items.find((entry) => entry.plexItemId === selectedItemId)
+        : items.find((entry) => entry.plexItemId === plexItemId)
+          ?? items.find((entry) => entry.plexItemId === state.plexItemId);
       // A prior sync can have skipped an item before Plex supplied the ID.
       // Keep that stale skip from suppressing the now-valid manual action.
       return !item || !extractTmdbId(item.guids ?? []);

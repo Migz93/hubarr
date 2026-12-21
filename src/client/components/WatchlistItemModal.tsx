@@ -120,6 +120,10 @@ export function WatchlistItemModal({
   const [requestingFor, setRequestingFor] = useState<number | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
   const [requestNotice, setRequestNotice] = useState<string | null>(null);
+  const ownerItems = Object.fromEntries(item.users.map((user) => [user.userId, user.plexItemId]));
+  const stateUrl = `/api/watchlists/seerr-state?${new URLSearchParams({
+    plexItemId: item.plexItemId, includeEligibility: "true", ownerItems: JSON.stringify(ownerItems)
+  })}`;
 
   useEffect(() => {
     setEnrichLoading(true);
@@ -143,7 +147,7 @@ export function WatchlistItemModal({
       return;
     }
 
-    apiGet<SeerrRequestStateDetails>(`/api/watchlists/seerr-state?plexItemId=${encodeURIComponent(item.plexItemId)}&includeEligibility=true`)
+    apiGet<SeerrRequestStateDetails>(stateUrl)
       .then(({ states, eligibleUserIds }) => {
         if (!cancelled) {
           setSeerrStates(states);
@@ -173,7 +177,7 @@ export function WatchlistItemModal({
     return () => {
       cancelled = true;
     };
-  }, [item.plexItemId, seerrSettings?.enabled, item.plexAvailable]);
+  }, [stateUrl, seerrSettings?.enabled, item.plexAvailable]);
 
   async function requestForUser(user: WatchlistUser) {
     const { userId, plexItemId } = user;
@@ -194,7 +198,7 @@ export function WatchlistItemModal({
     }
     // Best-effort refresh — if this fails the request already succeeded, so don't surface an error.
     try {
-      const updated = await apiGet<SeerrRequestStateDetails>(`/api/watchlists/seerr-state?plexItemId=${encodeURIComponent(item.plexItemId)}&includeEligibility=true`);
+      const updated = await apiGet<SeerrRequestStateDetails>(stateUrl);
       setSeerrStates(updated.states);
       setEligibleUserIds(updated.eligibleUserIds);
       if (TERMINAL_POSITIVE.has(outcome) && !updated.states.some((state) => TERMINAL_POSITIVE.has(state.outcome ?? ""))) {

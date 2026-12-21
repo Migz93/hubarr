@@ -185,6 +185,10 @@ test("integration routes return connection metadata and recover from unreadable 
   db.upsertWatchlistItem(watchlistUser.id, metadataItem);
   db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: metadataItem.plexItemId, outcome: "skipped_missing_ids" });
   assert.equal((await eligibility()).data.states[0].outcome, "skipped_missing_ids");
+  db.upsertWatchlistItem(watchlistUser.id, { ...metadataItem, plexItemId: "alternate-fixture", guids: ["tmdb://42"] });
+  const selectedAlias = encodeURIComponent(JSON.stringify({ [watchlistUser.id]: "alternate-fixture" }));
+  assert.deepEqual((await request(`${stateRoute}&includeEligibility=true&ownerItems=${selectedAlias}`)).data.states, []);
+  assert.equal((await eligibility()).data.states[0].outcome, "skipped_missing_ids");
   db.upsertWatchlistItem(watchlistUser.id, { ...metadataItem, guids: ["tmdb://42"] });
   assert.deepEqual((await eligibility()).data.states, []);
   assert.ok((await eligibility()).data.eligibleUserIds.includes(watchlistUser.id));
