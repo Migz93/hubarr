@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import type Database from "better-sqlite3";
 import type { WatchlistGroupedItem, WatchlistItem, WatchlistPageResponse, WatchlistSortBy } from "../../shared/types.js";
-import { mergeRawPayloadGuids } from "./guid-dedupe.js";
+import { mergeRawPayloadGuids, preferredWatchlistRequestAlias, watchlistRequestAlias, type WatchlistRequestAlias } from "./guid-dedupe.js";
 import { getDiscoverKeyForPlexItemId, upsertMediaItemIdentifiers } from "./identifiers.js";
 import { clearUntrackedSeerrObservations, listSeerrRequestedPlexItemIds } from "./seerr.js";
 import { getAppSettings } from "./settings.js";
@@ -30,7 +30,7 @@ type BaseWatchlistItemGroup = {
   seerrRequested: boolean;
   memberItemIds: Set<string>;
   userAddedAt: Map<number, string>;
-  userItemIds: Map<number, string>;
+  userItemIds: Map<number, WatchlistRequestAlias>;
 };
 
 class ItemDisjointSet {
@@ -165,14 +165,15 @@ function buildMergedWatchlistGroups(
 
   for (const row of rows) {
     dsu.add(row.plexItemId);
+    const alias = watchlistRequestAlias(row);
 
     const existing = itemsById.get(row.plexItemId);
     if (existing) {
       const currentAddedAt = existing.userAddedAt.get(row.userId);
       if (!currentAddedAt || row.addedAt > currentAddedAt) {
         existing.userAddedAt.set(row.userId, row.addedAt);
-        existing.userItemIds.set(row.userId, row.plexItemId);
       }
+      existing.userItemIds.set(row.userId, preferredWatchlistRequestAlias(existing.userItemIds.get(row.userId), alias));
       if (row.addedAt > existing.addedAt) {
         existing.addedAt = row.addedAt;
       }
@@ -201,7 +202,7 @@ function buildMergedWatchlistGroups(
       seerrRequested: false,
       memberItemIds: new Set([row.plexItemId]),
       userAddedAt: new Map([[row.userId, row.addedAt]]),
-      userItemIds: new Map([[row.userId, row.plexItemId]])
+      userItemIds: new Map([[row.userId, alias]])
     });
   }
 
@@ -266,8 +267,8 @@ function buildMergedWatchlistGroups(
       const currentAddedAt = existing.userAddedAt.get(userId);
       if (!currentAddedAt || addedAt > currentAddedAt) {
         existing.userAddedAt.set(userId, addedAt);
-        existing.userItemIds.set(userId, item.userItemIds.get(userId)!);
       }
+      existing.userItemIds.set(userId, preferredWatchlistRequestAlias(existing.userItemIds.get(userId), item.userItemIds.get(userId)!));
     }
   }
 
@@ -549,7 +550,7 @@ export function getWatchlistGrouped(
       })
       .map(([itemUserId, addedAt]) => ({
         userId: itemUserId,
-        plexItemId: item.userItemIds.get(itemUserId)!,
+        plexItemId: item.userItemIds.get(itemUserId)!.plexItemId,
         displayName: userLookup.get(itemUserId)?.displayName ?? `User ${itemUserId}`,
         avatarUrl: userLookup.get(itemUserId)?.avatarUrl ?? null,
         addedAt

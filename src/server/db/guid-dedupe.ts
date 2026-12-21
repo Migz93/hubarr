@@ -1,4 +1,5 @@
 import type { MediaType, WatchlistItem } from "../../shared/types.js";
+import { extractTmdbId } from "../integrations/seerr.js";
 
 export function mergeRawPayloadGuids(
   itemGuids: Map<string, Set<string>>,
@@ -78,4 +79,30 @@ export function buildGuidMergePlan(
   }
 
   return mergeInto;
+}
+
+export interface WatchlistRequestAlias {
+  plexItemId: string;
+  addedAt: string;
+  hasTmdbId: boolean;
+}
+
+export function watchlistRequestAlias(row: { plexItemId: string; addedAt: string; rawPayload: string }): WatchlistRequestAlias {
+  let hasTmdbId = false;
+  try {
+    const payload = JSON.parse(row.rawPayload) as Partial<WatchlistItem>;
+    hasTmdbId = Array.isArray(payload.guids) && extractTmdbId(payload.guids.filter((guid) => typeof guid === "string")) !== null;
+  } catch {
+    // A malformed payload is not requestable.
+  }
+  return { plexItemId: row.plexItemId, addedAt: row.addedAt, hasTmdbId };
+}
+
+export function preferredWatchlistRequestAlias(
+  current: WatchlistRequestAlias | undefined,
+  candidate: WatchlistRequestAlias
+): WatchlistRequestAlias {
+  if (!current) return candidate;
+  if (current.hasTmdbId !== candidate.hasTmdbId) return candidate.hasTmdbId ? candidate : current;
+  return candidate.addedAt > current.addedAt ? candidate : current;
 }

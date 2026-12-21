@@ -517,6 +517,15 @@ test("Seerr defers unresolved identity conflicts until Plex verification succeed
     assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 301);
     assert.deepEqual(requests, [301]);
 
+    // With a known numeric identity, an absent account with imports disabled
+    // needs no additional Plex call and remains an ordinary unresolved mapping.
+    users = [{ id: 303, plexUsername: "different", plexId: 12, username: null, displayName: null, email: "" }];
+    plexAvailable = false;
+    db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: null });
+    await service.runSeerrRequestSync();
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "skipped_unlinked_user");
+    plexAvailable = true;
+
     // The previously verified account may no longer be present in Seerr.
     // A different Plex account acquiring its old username cannot replace it.
     users = [];

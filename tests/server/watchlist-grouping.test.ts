@@ -138,7 +138,7 @@ test("getWatchlistGrouped counts merged duplicates once in user facets and total
       year: 2024,
       releaseDate: "2024-01-01",
       thumb: null,
-      guids: ["imdb://tt2222222"],
+      guids: ["imdb://tt2222222", "tmdb://42"],
       discoverKey: "movie-a",
       source: "graphql",
       addedAt: "2026-04-12T10:00:00.000Z",
@@ -164,6 +164,11 @@ test("getWatchlistGrouped counts merged duplicates once in user facets and total
     assert.equal(watchlist.facets.allUsersCount, 1);
     assert.equal(watchlist.facets.users[0]?.count, 1);
     assert.equal(watchlist.items[0]?.userCount, 1);
+    assert.equal(watchlist.items[0]?.users[0]?.plexItemId, "movie-a");
+    assert.equal(watchlist.items[0]?.users[0]?.addedAt, "2026-04-12T10:05:00.000Z");
+    const recent = db.buildDashboard().recentlyAdded[0];
+    assert.equal(recent?.users[0]?.plexItemId, "movie-a");
+    assert.equal(recent?.users[0]?.addedAt, "2026-04-12T10:05:00.000Z");
   } finally {
     cleanup();
   }

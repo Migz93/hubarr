@@ -3637,7 +3637,7 @@ export class HubarrServices {
     const settings = this.db.getSeerrSettings();
     const autoImportEnabled = settings.autoImportPlexUsers &&
       (this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? settings.autoRequestEnabled);
-    if (!match && !hasPlexIds && !autoImportEnabled) return;
+    if (!match && !autoImportEnabled && (plexId !== null || !hasPlexIds)) return;
     if (!match || (hasPlexIds && (!plexId || match.plexId !== Number(plexId)))) {
       const resolvedId = await this.getPlexIntegration().findSeerrPlexAccountId(friend);
       if (!canResolve()) return;
