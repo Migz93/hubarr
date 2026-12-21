@@ -436,12 +436,13 @@ test("Seerr defers unresolved identity conflicts until Plex verification succeed
   const { logger } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   let plexId: string | null = null;
+  let plexAvailable = false;
   let users = [
     { id: 301, plexUsername: "previous-name", plexId: 11, username: null, displayName: null, email: "" },
     { id: 302, plexUsername: null, plexId: null, username: "alice", displayName: null, email: "" }
   ];
   t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => {
-    if (!plexId) throw new Error("Plex is unavailable");
+    if (!plexAvailable) throw new Error("Plex is unavailable");
     return plexId;
   });
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => users);
@@ -477,6 +478,14 @@ test("Seerr defers unresolved identity conflicts until Plex verification succeed
     await resyncMappings();
     assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, null);
     assert.deepEqual(requests, []);
+
+    // A successful Plex response without a matching shared account is also
+    // inconclusive. It must not permit the conflicting username match.
+    plexAvailable = true;
+    await resyncMappings();
+    assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, null);
+    assert.deepEqual(requests, []);
+    assert.match(db.getSeerrRequestState(user.id, "movie-1")?.lastError ?? "", /Could not resolve a Plex account ID/);
 
     plexId = "11";
     await resyncMappings();

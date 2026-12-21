@@ -3510,6 +3510,7 @@ export class HubarrServices {
         try {
           plex ??= this.getPlexIntegration();
           const resolvedId = await plex.findSeerrPlexAccountId(user);
+          if (!resolvedId) throw new Error("Could not resolve a Plex account ID with access to the configured server.");
           if (plexId && resolvedId !== plexId) {
             throw new Error("Current Plex username does not resolve to the verified account ID.");
           }
@@ -3571,16 +3572,16 @@ export class HubarrServices {
     if (!match || (hasPlexIds && (!plexId || match.plexId !== Number(plexId)))) {
       const resolvedId = await this.getPlexIntegration().findSeerrPlexAccountId(friend);
       if (!canResolve()) return;
+      if (!resolvedId) throw new Error("Could not resolve a Plex account ID with access to the configured server.");
       if (plexId && resolvedId !== plexId) {
         throw new Error("Current Plex username does not resolve to the verified account ID.");
       }
       plexId = resolvedId;
       // Persist the verified Plex identity before the remote write. A timed-out
       // import may have completed, so retries must still prefer the numeric ID.
-      if (plexId) this.db.upsertUserIdentifierAlias(friend.id, plexId);
+      this.db.upsertUserIdentifierAlias(friend.id, plexId);
       match = SeerrIntegration.autoMatchUser(existingUsers, friend.username, plexId);
       if (!match) {
-        if (!plexId) throw new Error("Could not resolve a Plex account ID with access to the configured server.");
         await seerr.importPlexUser(plexId);
 
         // Seerr can refresh or import an account without returning it in createdUsers.
