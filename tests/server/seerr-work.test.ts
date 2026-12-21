@@ -2199,3 +2199,36 @@ test("watchlist replacement invalidates an old request when media identity chang
     cleanup();
   }
 });
+
+test("ambiguous owner metadata prevents automatic and manual Seerr requests or imports", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([
+      { plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null },
+      { plexUserId: "bob-uuid", username: "bob", displayName: "Bob", avatarUrl: null }
+    ]);
+    const [alice, bob] = db.listUsers();
+    db.updateUser(alice.id, { enabled: true });
+    db.updateUser(bob.id, { enabled: true });
+    const item = missingItem("movie-42", "Shared");
+    db.upsertWatchlistItem(alice.id, item);
+    db.upsertWatchlistItem(bob.id, { ...item, guids: ["tmdb://99"] });
+    const movieStatus = t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => assert.fail("Ambiguous status lookup"));
+    const importUser = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => assert.fail("Ambiguous import"));
+    const createRequest = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => assert.fail("Ambiguous request"));
+    await service.runSeerrRequestSync();
+    await assert.rejects(service.triggerManualSeerrRequest(alice.id, item.plexItemId), /metadata differs/);
+    assert.equal(movieStatus.mock.callCount(), 0);
+    assert.equal(importUser.mock.callCount(), 0);
+    assert.equal(createRequest.mock.callCount(), 0);
+  } finally {
+    cleanup();
+  }
+});

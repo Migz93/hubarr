@@ -394,6 +394,24 @@ export function getWatchlistItem(db: Database.Database, userId: number, plexItem
   return row ? rowToWatchlistItem(row) : null;
 }
 
+export function hasConflictingWatchlistIdentity(db: Database.Database, item: WatchlistItem): boolean {
+  // Use the (user_id, plex_item_id) index for each owner instead of scanning
+  // the entire watchlist on every Seerr eligibility recheck.
+  const rows = db.prepare(`
+    SELECT w.plex_item_id AS plexItemId, w.added_at AS addedAt, w.type, w.raw_payload AS rawPayload
+    FROM users u CROSS JOIN watchlist_cache w
+    WHERE w.user_id = u.id AND w.plex_item_id = ?
+  `).all(item.plexItemId) as Array<{ plexItemId: string; addedAt: string; type: string; rawPayload: string }>;
+  let tmdbId = extractTmdbId(item.guids ?? []);
+  for (const row of rows) {
+    if (row.type !== item.type) return true;
+    const otherId = watchlistRequestAlias(row).tmdbId;
+    if (tmdbId !== null && otherId !== null && tmdbId !== otherId) return true;
+    tmdbId ??= otherId;
+  }
+  return false;
+}
+
 export function getWatchlistGrouped(
   db: Database.Database,
   options: {

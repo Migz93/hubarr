@@ -3597,7 +3597,8 @@ export class HubarrServices {
   private getCurrentSeerrItem(userId: number, item: WatchlistItem): WatchlistItem | null {
     const current = this.db.getWatchlistItem(userId, item.plexItemId);
     return current && current.type === item.type &&
-      extractTmdbId(current.guids ?? []) === extractTmdbId(item.guids ?? []) ? current : null;
+      extractTmdbId(current.guids ?? []) === extractTmdbId(item.guids ?? []) &&
+      !this.db.hasConflictingWatchlistIdentity(current) ? current : null;
   }
 
   private isCurrentMissingSeerrItem(userId: number, item: WatchlistItem): boolean {
@@ -3865,6 +3866,7 @@ export class HubarrServices {
     for (const item of missingItems) {
       if (!connectionIsCurrent()) return;
       adoptNewRequester();
+      if (!this.getCurrentSeerrItem(friend.id, item)) continue;
       const tmdbId = extractTmdbId(item.guids ?? []);
 
       if (!tmdbId) {
@@ -4132,14 +4134,16 @@ export class HubarrServices {
       throw new Error("Seerr integration is not configured.");
     }
 
-    const items = this.db.getWatchlistItems(userId);
-    const item = items.find((i) => i.plexItemId === plexItemId);
+    const item = this.db.getWatchlistItem(userId, plexItemId);
     if (!item) {
       throw new Error("Watchlist item not found for this user.");
     }
 
     if (item.matchedRatingKey) {
       throw new Error("This item is already available in Plex. No request submitted.");
+    }
+    if (this.db.hasConflictingWatchlistIdentity(item)) {
+      throw new Error("Plex metadata differs between watchlist users. Refresh watchlists before requesting this title.");
     }
 
     const tmdbId = extractTmdbId(item.guids ?? []);

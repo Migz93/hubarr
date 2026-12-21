@@ -281,6 +281,10 @@ export class HubarrDatabase {
     return watchlistRepo.getWatchlistItem(this.db, userId, plexItemId);
   }
 
+  hasConflictingWatchlistIdentity(item: WatchlistItem): boolean {
+    return watchlistRepo.hasConflictingWatchlistIdentity(this.db, item);
+  }
+
   getWatchlistItems(userId?: number): WatchlistItem[] {
     return watchlistRepo.getWatchlistItems(this.db, userId);
   }
