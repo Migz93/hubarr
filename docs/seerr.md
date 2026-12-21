@@ -68,7 +68,7 @@ Each Hubarr user can be linked to a Seerr user. The link is stored in
 Local-only Seerr accounts require a manual mapping. Hubarr refreshes legacy
 automatic mappings once and stores verified Plex IDs for future matching.
 Unverified accounts remain unlinked for retry. The dedicated service account
-is excluded from automatic matching. Username-only matches require Plex identity verification.
+is excluded from automatic matching. Username-only matches require a unique Seerr account and Plex verification.
 
 ### Manual override
 
@@ -93,17 +93,12 @@ instead of waiting for the next Seerr request sync to refresh the cached state.
 
 ### Automatic Plex user import
 
-Enable **Automatically Import Plex Users** in Settings → Seerr. During a request
-sync, Hubarr checks for a matching Seerr account for each unmapped watchlist
-owner with automatic requests enabled. If there is a requestable missing title,
-Hubarr resolves the numeric Plex account ID and calls
-`POST /api/v1/user/import-from-plex` with only that ID. Seerr controls access to
-its Plex server and applies its default user permissions to newly imported users.
-
-Hubarr verifies the imported account before linking it and submitting requests.
-Manual mappings and explicit **No User Selected** choices take precedence.
-Failures appear in the Seerr Request Sync history and are retried during later
-syncs. Hubarr checks for an existing account again before each retry.
+Enable **Automatically Import Plex Users** in Settings → Seerr. For an unmapped
+owner with automatic requests enabled and a requestable missing title, Hubarr
+calls `POST /api/v1/user/import-from-plex` with only the verified Plex account ID.
+Seerr applies default permissions; Hubarr verifies the account before linking.
+Manual mappings and **No User Selected** take precedence. Failures are logged in
+Seerr Request Sync history and retried after checking for existing accounts.
 
 ### Per-user auto-request
 
@@ -136,10 +131,9 @@ The job can run with three scopes:
 | `user` | Manual user sync | Checks the synced user only |
 | `items` | RSS sync | Checks only newly processed missing RSS items for the affected user |
 
-Request sync work includes tracked users with effective automatic requests enabled.
-Hubarr can resolve an existing Seerr mapping even if new account imports are
-disabled. After a connection change, request sync refreshes automatic mappings
-before using the new Seerr connection.
+Request sync checks tracked users with automatic requests enabled, including
+existing account matching when imports are disabled. Connection changes trigger
+mapping refresh before requests.
 
 `processSeerrRequestsForUser(friend, missingItems, runId)` is called by the
 Seerr job after the watchlist/RSS source has persisted the missing items. Seerr
@@ -164,14 +158,10 @@ Request sync refreshes cached Seerr state for eligible users as it processes mis
 
 The Watchlists and Dashboard item modals show per-user Seerr badges. A **Request**
 or **Retry** button calls `POST /api/watchlists/request`, which invokes
-`checkAndRequest()` directly for linked users and updates the stored state for
-that user+item. Eligible unlinked users use the same queued mapping and
-optional import flow as the Seerr Request Sync job,
-including a History entry. Manual requests can verify an existing account even
-when automatic requests are disabled; new Plex account import still requires an
-effective automatic-request preference and the import setting. A previously
-unlinked automatic mapping remains manually requestable from the item modal
-unless the user was explicitly left unlinked.
+`checkAndRequest()` for linked users. Unlinked users use the queued mapping flow
+unless explicitly opted out. Existing accounts can be verified manually even
+with automatic requests off; imports require both automatic requests and the
+import setting. Queued attempts appear in History.
 
 ---
 

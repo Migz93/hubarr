@@ -284,7 +284,7 @@ function invalidateCorrectedWatchlistIdentity(
   const previousTmdbIds = extractTmdbIds(previous.guids ?? []);
   const tmdbIds = extractTmdbIds(item.guids ?? []);
   const changed = previous.type !== item.type || previousTmdbIds.length > 1 || tmdbIds.length > 1 ||
-    (previousTmdbIds.length === 1 && tmdbIds.length === 1 && previousTmdbIds[0] !== tmdbIds[0]);
+    previousTmdbIds[0] !== tmdbIds[0];
   if (changed) {
     db.prepare("DELETE FROM seerr_request_state WHERE user_id = ? AND plex_item_id = ?").run(userId, item.plexItemId);
     // A corrected identity must not retain a prior provider alias. Current

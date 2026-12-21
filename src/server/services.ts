@@ -3662,6 +3662,9 @@ export class HubarrServices {
       this.db.upsertUserIdentifierAlias(friend.id, plexId);
       match = SeerrIntegration.autoMatchUser(existingUsers, friend.username, plexId);
       if (!match) {
+        if (existingUsers.some((user) => user.plexId == null && user.plexUsername?.trim().toLowerCase() === friend.username.trim().toLowerCase())) {
+          throw new Error("Ambiguous Seerr Plex username. Select a manual mapping.");
+        }
         if (!autoImportEnabled || !canResolve()) return;
         const currentSettings = this.db.getSeerrSettings();
         if (!currentSettings.autoImportPlexUsers ||

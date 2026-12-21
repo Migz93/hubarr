@@ -268,7 +268,8 @@ export class SeerrIntegration {
 
     // A local username is not proof that a Seerr account belongs to the
     // watchlist's Plex user.
-    return matchingUsers.find((user) => user.plexUsername?.trim().toLowerCase() === normalized) ?? null;
+    const matches = matchingUsers.filter((user) => user.plexUsername?.trim().toLowerCase() === normalized);
+    return matches.length === 1 ? matches[0] : null;
   }
 
   async importPlexUser(plexId: string): Promise<void> {

@@ -258,6 +258,7 @@ test("Seerr local usernames cannot override a conflicting Plex identity", () => 
   assert.equal(SeerrIntegration.autoMatchUser([conflicting, local], "alice"), null);
   assert.equal(SeerrIntegration.autoMatchUser([local], "alice", "11"), null);
   assert.equal(SeerrIntegration.autoMatchUser([conflicting], "bob")?.id, 501);
+  assert.equal(SeerrIntegration.autoMatchUser([conflicting, { ...conflicting, id: 502 }], "bob"), null);
 });
 
 test("automatic Seerr import targets a single Plex account and respects mappings and request preferences", async (t) => {
@@ -1952,6 +1953,10 @@ test("ambiguous owner metadata prevents automatic and manual Seerr requests or i
   const corrected = { ...item, plexItemId: "corrected-42", matchedRatingKey: "123" };
   db.upsertWatchlistItem(alice.id, corrected);
   db.upsertWatchlistItem(alice.id, { ...corrected, matchedRatingKey: null, guids: ["tmdb://42", "tmdb://99"] });
+  db.upsertWatchlistItem(alice.id, { ...corrected, matchedRatingKey: null, guids: ["tmdb://99"] });
+  assert.equal(db.getWatchlistItem(alice.id, corrected.plexItemId)?.matchedRatingKey, null);
+  db.upsertWatchlistItem(alice.id, corrected);
+  db.upsertWatchlistItem(alice.id, { ...corrected, matchedRatingKey: null, guids: [] });
   db.upsertWatchlistItem(alice.id, { ...corrected, matchedRatingKey: null, guids: ["tmdb://99"] });
   assert.equal(db.getWatchlistItem(alice.id, corrected.plexItemId)?.matchedRatingKey, null);
 });
