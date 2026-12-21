@@ -833,3 +833,46 @@ test("settings reconciliation clears obsolete unlinked states for manual request
     cleanup();
   }
 });
+
+test("a Plex connection change during identity lookup prevents account import", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+
+  try {
+    const connection = {
+      serverUrl: "http://old-plex.test", token: "fixture-token", machineIdentifier: "old-server",
+      movieLibraryId: "movies", showLibraryId: "shows"
+    };
+    db.savePlexSettings(connection);
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
+    t.mock.method(SeerrIntegration.prototype, "getUsers", async () => []);
+    t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => {
+      db.savePlexSettings({ ...connection, serverUrl: "http://new-plex.test", machineIdentifier: "new-server" });
+      return "11";
+    });
+    const importUser = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => {
+      assert.fail("Must not import based on a previous Plex connection");
+    });
+    const createRequest = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => {
+      assert.fail("Must not request based on a previous Plex connection");
+    });
+
+    await service.runSeerrRequestSync();
+    assert.equal(importUser.mock.callCount(), 0);
+    assert.equal(createRequest.mock.callCount(), 0);
+    assert.equal(db.getUserPlexNumericId(user.id), null);
+    assert.equal(db.getSeerrUserLink(user.id), null);
+  } finally {
+    cleanup();
+  }
+});

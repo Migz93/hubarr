@@ -3398,6 +3398,7 @@ export class HubarrServices {
       }
 
       const revision = this.db.getSeerrSettingsRevision();
+      const plexRevision = this.db.getPlexSettingsRevision();
       if (scope.triggeredBy === "settings" && revision !== scope.settingsRevision) {
         this.db.completeSyncRun(runId, "success", "Seerr settings changed before user matching.", null, "no_changes");
         this.db.saveJobRunState("seerr-request-sync", {
@@ -3421,8 +3422,8 @@ export class HubarrServices {
             message: err instanceof Error ? err.message : String(err)
           });
         }
-        if (this.db.getSeerrSettingsRevision() !== revision) {
-          this.db.completeSyncRun(runId, "success", "Seerr settings changed during user matching.", null, "no_changes");
+        if (this.db.getSeerrSettingsRevision() !== revision || this.db.getPlexSettingsRevision() !== plexRevision) {
+          this.db.completeSyncRun(runId, "success", "Integration settings changed during user matching.", null, "no_changes");
           this.db.saveJobRunState("seerr-request-sync", {
             lastRunAt: new Date().toISOString(),
             lastRunStatus: "success"
@@ -3451,14 +3452,15 @@ export class HubarrServices {
       for (const entry of work) {
         // The queued work and user IDs belong to the configuration at the
         // start of this run; never carry them over to a replacement instance.
-        if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired) break;
+        if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired ||
+            this.db.getPlexSettingsRevision() !== plexRevision) break;
         await this.processSeerrRequestsForUser(entry.user, entry.items, runId, { requireAutoRequest }, connection);
         processedUsers++;
         this.updateRunProgressSummary(runId, "seerr", processedUsers, work.length);
       }
 
       const summary = processedUsers < work.length
-        ? `Seerr request sync stopped after ${processedUsers} of ${work.length} user(s) because Seerr settings changed.`
+        ? `Seerr request sync stopped after ${processedUsers} of ${work.length} user(s) because integration settings changed.`
         : itemCount > 0
           ? `Seerr request sync finished for ${work.length} user(s) and ${itemCount} missing item(s).`
           : "Seerr request sync: 0 missing items.";
@@ -3510,6 +3512,7 @@ export class HubarrServices {
   private async syncSeerrUserMappings(seerrUsers: SeerrUser[]): Promise<void> {
     const users = this.db.listUsers();
     const revision = this.db.getSeerrSettingsRevision();
+    const plexRevision = this.db.getPlexSettingsRevision();
     const hasPlexIds = seerrUsers.some((entry) => entry.plexId != null);
     let plex: PlexIntegration | undefined;
 
@@ -3538,6 +3541,9 @@ export class HubarrServices {
       }
 
       if (this.db.getSeerrSettingsRevision() !== revision) return;
+      if (this.db.getPlexSettingsRevision() !== plexRevision) {
+        throw new Error("Plex connection changed during Seerr user matching.");
+      }
       const currentUser = this.db.getUser(user.id);
       if (!currentUser) continue;
       if (currentUser.username !== user.username) {
@@ -3574,7 +3580,8 @@ export class HubarrServices {
     friend: UserRecord,
     item: WatchlistItem,
     runId: number,
-    seerr: SeerrIntegration
+    seerr: SeerrIntegration,
+    plexRevision: string | null
   ): Promise<void> {
     const settingsRevision = this.db.getSeerrSettingsRevision();
     const canResolve = () => {
@@ -3582,6 +3589,7 @@ export class HubarrServices {
       const settings = this.db.getSeerrSettings();
       const user = this.db.getUser(friend.id);
       return this.db.getSeerrSettingsRevision() === settingsRevision &&
+        this.db.getPlexSettingsRevision() === plexRevision &&
         user?.username === friend.username && (user.enabled || this.db.getAppSettings().trackAllUsers) &&
         settings.enabled && !settings.mappingRefreshRequired && this.isCurrentMissingSeerrItem(friend.id, item) &&
         (link?.autoRequestEnabledOverride ?? settings.autoRequestEnabled) &&
@@ -3656,6 +3664,7 @@ export class HubarrServices {
     const autoRequest = link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled;
     const canResolveMapping = autoRequest && link?.manualSeerrUserId == null;
     const settingsRevision = this.db.getSeerrSettingsRevision();
+    const plexRevision = this.db.getPlexSettingsRevision();
     const seerr = new SeerrIntegration(
       { baseUrl: seerrSettings.baseUrl, apiKey: seerrSettings.apiKey },
       this.logger
@@ -3817,11 +3826,11 @@ export class HubarrServices {
       // Resolve the mapping only when we have a title that can be requested.
       if (!this.isCurrentMissingSeerrItem(friend.id, item)) continue;
       if (!requesterSeerrUserId) {
-        if (this.db.getSeerrSettingsRevision() !== settingsRevision) return;
+        if (this.db.getSeerrSettingsRevision() !== settingsRevision || this.db.getPlexSettingsRevision() !== plexRevision) return;
         if (!mappingAttempted) {
           mappingAttempted = true;
           try {
-            await this.resolveSeerrMappingForRequest(friend, item, runId, seerr);
+            await this.resolveSeerrMappingForRequest(friend, item, runId, seerr, plexRevision);
           } catch (err) {
             const action = seerrSettings.autoImportPlexUsers ? "import" : "mapping";
             mappingError = `Seerr user ${action} failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -3832,7 +3841,7 @@ export class HubarrServices {
           if (!mappingError && !this.db.getSeerrUserLink(friend.id)?.effectiveSeerrUserId) mappingAttempted = false;
           continue;
         }
-        if (this.db.getSeerrSettingsRevision() !== settingsRevision) return;
+        if (this.db.getSeerrSettingsRevision() !== settingsRevision || this.db.getPlexSettingsRevision() !== plexRevision) return;
         const currentLink = this.db.getSeerrUserLink(friend.id);
         if (!(currentLink?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled) ||
             (currentLink?.mappingStatus === "manual" && !currentLink.effectiveSeerrUserId)) return;
@@ -3881,7 +3890,7 @@ export class HubarrServices {
       const currentLink = this.db.getSeerrUserLink(friend.id);
       const currentUser = this.db.getUser(friend.id);
       if (this.db.getSeerrSettingsRevision() !== settingsRevision || this.db.getSeerrSettings().mappingRefreshRequired ||
-          !currentLink?.autoRequestEnabled || currentLink.effectiveSeerrUserId !== requesterSeerrUserId ||
+          this.db.getPlexSettingsRevision() !== plexRevision || !currentLink?.autoRequestEnabled || currentLink.effectiveSeerrUserId !== requesterSeerrUserId ||
           currentUser?.username !== friend.username || (!currentUser.enabled && !this.db.getAppSettings().trackAllUsers)) {
         return;
       }
@@ -4014,6 +4023,7 @@ export class HubarrServices {
 
     const seerr = this.buildSeerrIntegration(seerrSettings.baseUrl, seerrSettings.apiKey);
     const revision = this.db.getSeerrSettingsRevision();
+    const plexRevision = this.db.getPlexSettingsRevision();
     const result = await seerr.checkAndRequest(
       tmdbId,
       item.type,
@@ -4021,7 +4031,7 @@ export class HubarrServices {
       executionSeerrUserId,
       () => {
         if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired ||
-            this.db.getSeerrUserLink(userId)?.effectiveSeerrUserId !== requesterSeerrUserId) {
+            this.db.getPlexSettingsRevision() !== plexRevision || this.db.getSeerrUserLink(userId)?.effectiveSeerrUserId !== requesterSeerrUserId) {
           throw new Error("Seerr user mapping or connection changed during the request. Retry after user matching finishes.");
         }
         if (!this.isCurrentMissingSeerrItem(userId, item)) {

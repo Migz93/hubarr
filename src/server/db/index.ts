@@ -137,6 +137,11 @@ export class HubarrDatabase {
     return settingsRepo.getPlexSettings(this.db);
   }
 
+  getPlexSettingsRevision(): string | null {
+    const stored = this.db.prepare("SELECT value FROM settings WHERE key = 'plex'").pluck().get() as string | undefined;
+    return stored ?? null;
+  }
+
   savePlexSettings(input: PlexSettingsInput): void {
     settingsRepo.savePlexSettings(this.db, input);
   }
