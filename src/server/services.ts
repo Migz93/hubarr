@@ -80,7 +80,8 @@ type SeerrRequestSyncScope =
   | { mode: "all"; triggeredBy: "settings"; settingsRevision: string | null }
   | { mode: "user"; userId: number; triggeredBy: "user" }
   | { mode: "items"; userId: number; items: WatchlistItem[]; triggeredBy: "rss" }
-  | { mode: "item"; userId: number; plexItemId: string; triggeredBy: "manual" };
+  | { mode: "item"; userId: number; plexItemId: string; triggeredBy: "manual" }
+  | { mode: "mappings"; triggeredBy: "manual" };
 
 type SeerrRequestProcessingOptions = {
   requireAutoRequest: boolean;
@@ -3307,6 +3308,7 @@ export class HubarrServices {
   }
 
   private buildSeerrRequestWork(scope: SeerrRequestSyncScope): SeerrRequestWorkItem[] {
+    if (scope.mode === "mappings") return [];
     if (scope.mode === "all") {
       const { trackedUsers } = this.getUserScopes();
       return trackedUsers
@@ -3547,10 +3549,11 @@ export class HubarrServices {
       if (plexId) this.db.upsertUserIdentifierAlias(user.id, plexId);
       // Only update auto-match; preserve manual and per-user request preferences,
       // including edits made while revalidating a Plex account.
-      this.db.upsertSeerrUserLink({
+      const saved = this.db.upsertSeerrUserLink({
         userId: user.id,
         autoMatchedSeerrUserId: match?.id ?? null
       });
+      if (saved.effectiveSeerrUserId !== null) this.db.deleteSkippedUnlinkedSeerrRequestStatesForUser(user.id);
 
       this.logger.info("Seerr user auto-match updated", {
         userId: user.id,
@@ -3950,13 +3953,19 @@ export class HubarrServices {
     seerrRequestId: number | null;
     error?: string;
   }> {
-    const seerrSettings = this.getConfiguredSeerrSettings();
+    let seerrSettings = this.getConfiguredSeerrSettings();
     if (!seerrSettings) {
       throw new Error("Seerr integration is not configured.");
     }
 
     if (seerrSettings.mappingRefreshRequired) {
-      throw new Error("Seerr user mappings are being refreshed after a connection change. Retry after the Seerr request sync finishes.");
+      // Reconcile a legacy or changed connection before any manual request.
+      // This queued scope only refreshes mappings, including when auto-request is off.
+      await this.enqueueSeerrRequestSync({ mode: "mappings", triggeredBy: "manual" });
+      seerrSettings = this.getConfiguredSeerrSettings();
+      if (!seerrSettings || seerrSettings.mappingRefreshRequired) {
+        throw new Error("Seerr user mappings are being refreshed. Retry after the Seerr request sync finishes.");
+      }
     }
     const link = this.db.getSeerrUserLink(userId);
     const canResolveMapping = link?.manualSeerrUserId == null &&

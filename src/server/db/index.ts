@@ -464,14 +464,7 @@ export class HubarrDatabase {
   }
 
   getSeerrSettingsRevision(): string | null {
-    const stored = this.db.prepare("SELECT value FROM settings WHERE key = 'seerr'").pluck().get() as string | undefined;
-    if (!stored) return null;
-    // Clearing the internal mapping prerequisite is not an owner settings edit.
-    // Queued full runs must still perform their work after a scoped refresh.
-    const fields = JSON.parse(stored) as Record<string, unknown> | null;
-    return JSON.stringify(Object.entries(fields ?? {})
-      .filter(([key]) => key !== "mappingRefreshRequired")
-      .sort(([left], [right]) => left.localeCompare(right)));
+    return settingsRepo.getSeerrSettingsRevision(this.db);
   }
 
   getSeerrApiKey(): string {

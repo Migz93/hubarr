@@ -321,7 +321,9 @@ const defaultSeerrSettings: SeerrStoredSettings = {
   apiKey: "",
   autoRequestEnabled: false,
   autoImportPlexUsers: false,
-  mappingRefreshRequired: false,
+  // Legacy stored settings have never been reconciled with verified requester
+  // matching. Refresh once before trusting previously cached automatic links.
+  mappingRefreshRequired: true,
   useServiceAccount: false,
   serviceAccountSeerrUserId: null
 };
@@ -335,6 +337,16 @@ function readStoredSeerrSettings(db: Database.Database): SeerrStoredSettings {
 export function getSeerrSettings(db: Database.Database): SeerrConfiguration {
   const { enabled, baseUrl, autoRequestEnabled, autoImportPlexUsers, mappingRefreshRequired, useServiceAccount, serviceAccountSeerrUserId } = readStoredSeerrSettings(db);
   return { enabled, baseUrl, autoRequestEnabled, autoImportPlexUsers, mappingRefreshRequired, useServiceAccount, serviceAccountSeerrUserId };
+}
+
+export function getSeerrSettingsRevision(db: Database.Database): string | null {
+  const stored = getSetting<SeerrStoredSettings>(db, "seerr");
+  if (!stored) return null;
+  // Clearing the internal mapping prerequisite is not an owner settings edit.
+  // Include defaulted fields so persisting legacy defaults is also transparent.
+  return JSON.stringify(Object.entries({ ...defaultSeerrSettings, ...stored })
+    .filter(([key]) => key !== "mappingRefreshRequired")
+    .sort(([left], [right]) => left.localeCompare(right)));
 }
 
 export function getSeerrApiKey(db: Database.Database): string {
