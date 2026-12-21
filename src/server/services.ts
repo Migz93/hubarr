@@ -3586,10 +3586,15 @@ export class HubarrServices {
       this.db.getPlexSettingsRevision() === plexRevision;
   }
 
-  private isCurrentMissingSeerrItem(userId: number, item: WatchlistItem): boolean {
+  private getCurrentSeerrItem(userId: number, item: WatchlistItem): WatchlistItem | null {
     const current = this.db.getWatchlistItems(userId).find((entry) => entry.plexItemId === item.plexItemId);
-    return Boolean(current && !current.matchedRatingKey && current.type === item.type &&
-      extractTmdbId(current.guids ?? []) === extractTmdbId(item.guids ?? []));
+    return current && current.type === item.type &&
+      extractTmdbId(current.guids ?? []) === extractTmdbId(item.guids ?? []) ? current : null;
+  }
+
+  private isCurrentMissingSeerrItem(userId: number, item: WatchlistItem): boolean {
+    const current = this.getCurrentSeerrItem(userId, item);
+    return Boolean(current && !current.matchedRatingKey);
   }
 
   private async resolveSeerrMappingForRequest(
@@ -3783,6 +3788,7 @@ export class HubarrServices {
           : await seerr.getTvStatus(tmdbId);
       } catch (err) {
         if (!connectionIsCurrent()) return;
+        if (!this.getCurrentSeerrItem(friend.id, item)) continue;
         const error = err instanceof Error ? err.message : String(err);
         this.logger.error("Seerr media status lookup failed", {
           userId: friend.id,
@@ -3818,6 +3824,7 @@ export class HubarrServices {
       // A status from the prior Seerr instance cannot establish current
       // availability or request state, including for manual-only users.
       if (!connectionIsCurrent()) return;
+      if (!this.getCurrentSeerrItem(friend.id, item)) continue;
       const evaluation = seerr.evaluateMediaInfo(mediaInfo, requesterSeerrUserId ?? 0);
 
       if (evaluation) {
@@ -3952,17 +3959,23 @@ export class HubarrServices {
         if (!this.isSameRequestConnection(seerrSettings, plexRevision)) return;
         if (response.outcome === "failed") throw new Error(response.error ?? "Seerr request failed.");
 
-        const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
-        const savedState = this.db.upsertSeerrRequestState({
-          userId: friend.id,
-          plexItemId: item.plexItemId,
-          seerrRequestId: response.seerrRequestId,
-          seerrMediaId: response.seerrMediaId,
-          tmdbId,
-          outcome: response.outcome,
-          effectiveSeerrUserId: requesterSeerrUserId,
-          executionSeerrUserId
-        });
+        let stateChanged = false;
+        // The remote result still belongs in History, but a Plex metadata
+        // correction can have replaced the title behind this item identifier.
+        if (this.getCurrentSeerrItem(friend.id, item)) {
+          const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+          const savedState = this.db.upsertSeerrRequestState({
+            userId: friend.id,
+            plexItemId: item.plexItemId,
+            seerrRequestId: response.seerrRequestId,
+            seerrMediaId: response.seerrMediaId,
+            tmdbId,
+            outcome: response.outcome,
+            effectiveSeerrUserId: requesterSeerrUserId,
+            executionSeerrUserId
+          });
+          stateChanged = this.seerrRequestStateChanged(previousState, savedState);
+        }
         this.db.addSyncRunItem(runId, response.outcome === "created" ? "seerr.request.created" : "seerr.request.existing", "success", {
           userId: friend.id,
           displayName: friend.displayName,
@@ -3973,7 +3986,7 @@ export class HubarrServices {
           outcome: response.outcome,
           seerrRequestId: response.seerrRequestId,
           seerrMediaId: response.seerrMediaId,
-          stateChanged: this.seerrRequestStateChanged(previousState, savedState)
+          stateChanged
         }, friend.id);
       } catch (err) {
         if (!canSubmit()) return;
@@ -4100,17 +4113,19 @@ export class HubarrServices {
     if (!this.isSameRequestConnection(seerrSettings, plexRevision)) {
       throw new Error("Integration connection changed during the request. Check Seerr before retrying.");
     }
-    this.db.upsertSeerrRequestState({
-      userId,
-      plexItemId,
-      seerrRequestId: result.seerrRequestId,
-      seerrMediaId: result.seerrMediaId,
-      tmdbId,
-      outcome: result.outcome,
-      lastError: result.error ?? null,
-      effectiveSeerrUserId: requesterSeerrUserId,
-      executionSeerrUserId
-    });
+    if (this.getCurrentSeerrItem(userId, item)) {
+      this.db.upsertSeerrRequestState({
+        userId,
+        plexItemId,
+        seerrRequestId: result.seerrRequestId,
+        seerrMediaId: result.seerrMediaId,
+        tmdbId,
+        outcome: result.outcome,
+        lastError: result.error ?? null,
+        effectiveSeerrUserId: requesterSeerrUserId,
+        executionSeerrUserId
+      });
+    }
 
     this.logger.info("Manual Seerr request processed", {
       userId,

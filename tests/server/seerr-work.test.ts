@@ -1092,3 +1092,54 @@ test("a completed manual request retains its Seerr outcome if Plex availability 
     cleanup();
   }
 });
+
+test("completed Seerr requests are reported without caching against a corrected title identity", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
+    { id: 501, plexUsername: "alice", username: null, displayName: null, email: "" }
+  ]);
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
+
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: false, autoImportPlexUsers: false, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    const first = missingItem("movie-1", "Original title");
+    const second = missingItem("movie-3", "Another title");
+    db.replaceWatchlistItems(user.id, [first, second]);
+    const createRequest = t.mock.method(SeerrIntegration.prototype, "createRequest", async (tmdbId: number) => {
+      const original = tmdbId === 1 ? first : second;
+      db.upsertWatchlistItem(user.id, { ...original, guids: [`tmdb://${tmdbId + 1}`] });
+      return { id: tmdbId + 40 };
+    });
+
+    // First request uses the newly linked queued path; second uses direct manual.
+    assert.equal((await service.triggerManualSeerrRequest(user.id, first.plexItemId)).outcome, "created");
+    assert.ok(db.getSyncRunWithItems(db.listSyncRuns(1)[0].id)?.items.some((entry) => entry.action === "seerr.request.created"));
+    assert.equal(db.getSeerrRequestState(user.id, first.plexItemId), null);
+    assert.equal((await service.triggerManualSeerrRequest(user.id, second.plexItemId)).outcome, "created");
+    assert.equal(db.getSeerrRequestState(user.id, second.plexItemId), null);
+    assert.equal(createRequest.mock.callCount(), 2);
+
+    // A positive availability response for a corrected identity is stale too.
+    const third = missingItem("movie-5", "Third title");
+    db.upsertWatchlistItem(user.id, third);
+    db.updateSeerrSettings({ autoRequestEnabled: true });
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
+      db.upsertWatchlistItem(user.id, { ...third, guids: ["tmdb://6"] });
+      return { id: 17, status: 5 };
+    });
+    await service.runSeerrRequestSync({ mode: "items", userId: user.id, items: [third], triggeredBy: "rss" });
+    assert.equal(db.getSeerrRequestState(user.id, third.plexItemId), null);
+    assert.equal(createRequest.mock.callCount(), 2);
+  } finally {
+    cleanup();
+  }
+});
