@@ -3871,7 +3871,8 @@ export class HubarrServices {
       const tmdbId = extractTmdbId(item.guids ?? []);
 
       if (!tmdbId) {
-        if (autoRequest) {
+        if (!this.isCurrentMissingSeerrItem(friend.id, item)) continue;
+        if (autoRequest && statusOwnerCurrent()) {
           this.db.upsertSeerrRequestState({
             userId: friend.id,
             plexItemId: item.plexItemId,
@@ -3903,7 +3904,9 @@ export class HubarrServices {
       const earlierObservations = this.db.listSeerrRequestStatesForItem(item.plexItemId);
       const statusStateUnchanged = () => {
         const current = this.db.getSeerrRequestState(friend.id, item.plexItemId);
-        if (!current || !beforeStatus) return current === beforeStatus;
+        if (!current || !beforeStatus) {
+          return current === beforeStatus || (!current && beforeStatus?.outcome === "skipped_unlinked_user" && Boolean(requesterSeerrUserId));
+        }
         return current.id === beforeStatus.id && current.updatedAt === beforeStatus.updatedAt &&
           !this.seerrRequestStateChanged(beforeStatus, current);
       };
