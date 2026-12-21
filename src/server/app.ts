@@ -14,6 +14,8 @@ import type {
   SessionUser,
   SetupStatusResponse,
   UserRecord,
+  SeerrRequestState,
+  WatchlistItem,
   VisibilityConfig
 } from "../shared/types.js";
 import { createSessionId } from "./auth.js";
@@ -1860,14 +1862,37 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       const link = db.getSeerrUserLink(userId);
       return link?.manualSeerrUserId == null || Boolean(link.effectiveSeerrUserId);
     };
-    const states = db.listSeerrRequestStatesForItem(plexItemId).filter((state) => {
+    const selectedItems = new Map<number, WatchlistItem>();
+    for (const [userId, selectedId] of Object.entries(ownerItems)) {
+      const id = Number(userId);
+      if (!Number.isSafeInteger(id) || id <= 0 || typeof selectedId !== "string") continue;
+      const item = db.getWatchlistItems(id).find((entry) => entry.plexItemId === selectedId);
+      if (item) selectedItems.set(id, item);
+    }
+    // Grouped titles may use different Plex IDs for different owners. The
+    // canonical identifier index can only store one of some shared aliases,
+    // so aggregate state for every selected owner entry.
+    const representative = Array.from(selectedItems.values()).find((item) => item.plexItemId === plexItemId);
+    const groupIds = new Set([plexItemId]);
+    for (const item of selectedItems.values()) {
+      if (!representative || item.type === representative.type) groupIds.add(item.plexItemId);
+    }
+    const latestByUser = new Map<number, SeerrRequestState>();
+    for (const itemId of groupIds) {
+      for (const state of db.listSeerrRequestStatesForItem(itemId)) {
+        const existing = latestByUser.get(state.userId);
+        if (!existing || state.updatedAt > existing.updatedAt ||
+            (state.updatedAt === existing.updatedAt && state.id > existing.id)) {
+          latestByUser.set(state.userId, state);
+        }
+      }
+    }
+    const states = Array.from(latestByUser.values()).filter((state) => {
       if (state.outcome !== "skipped_missing_ids") return true;
       const items = db.getWatchlistItems(state.userId);
-      const selectedItemId = ownerItems[String(state.userId)];
-      const item = typeof selectedItemId === "string"
-        ? items.find((entry) => entry.plexItemId === selectedItemId)
-        : items.find((entry) => entry.plexItemId === plexItemId)
-          ?? items.find((entry) => entry.plexItemId === state.plexItemId);
+      const item = selectedItems.get(state.userId)
+        ?? items.find((entry) => entry.plexItemId === plexItemId)
+        ?? items.find((entry) => entry.plexItemId === state.plexItemId);
       // A prior sync can have skipped an item before Plex supplied the ID.
       // Keep that stale skip from suppressing the now-valid manual action.
       return !item || !extractTmdbId(item.guids ?? []);

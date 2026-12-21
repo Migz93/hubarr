@@ -202,6 +202,19 @@ test("integration routes return connection metadata and recover from unreadable 
   assert.deepEqual((await eligibility()).data.states, []);
   assert.ok((await eligibility()).data.eligibleUserIds.includes(watchlistUser.id));
 
+  db.upsertUsers([{ plexUserId: "other-fixture", username: "other-reader", displayName: "Other", avatarUrl: null }]);
+  const otherUser = db.listUsers().find((user) => user.plexUserId === "other-fixture");
+  assert.ok(otherUser);
+  db.upsertWatchlistItem(watchlistUser.id, { ...metadataItem, plexItemId: "representative-99", guids: ["tmdb://99"] });
+  db.upsertWatchlistItem(otherUser.id, { ...metadataItem, plexItemId: "owner-alias-99", guids: ["tmdb://99"] });
+  db.upsertSeerrRequestState({ userId: otherUser.id, plexItemId: "owner-alias-99", tmdbId: 99, outcome: "created", effectiveSeerrUserId: 500, seerrRequestId: 999 });
+  const groupedOwnerItems = encodeURIComponent(JSON.stringify({
+    [watchlistUser.id]: "representative-99", [otherUser.id]: "owner-alias-99"
+  }));
+  const groupedState = await request(`/api/watchlists/seerr-state?plexItemId=representative-99&includeEligibility=true&ownerItems=${groupedOwnerItems}`);
+  assert.equal(groupedState.status, 200);
+  assert.equal(groupedState.data.states.find((state: { userId: number }) => state.userId === otherUser.id)?.seerrRequestId, 999);
+
   const mappingRoute = `/api/users/${watchlistUser.id}/seerr`;
   const originalLink = (await request(mappingRoute)).data;
   assert.equal((await request(mappingRoute, "PATCH", { manualSeerrUserId: 5 })).status, 409);
