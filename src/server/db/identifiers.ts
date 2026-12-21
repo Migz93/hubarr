@@ -56,13 +56,10 @@ export function upsertMediaItemIdentifiers(
   const canonicalPlexItemId = normalizeIdentifierValue(item.plexItemId);
   if (!canonicalPlexItemId) return;
 
-  // A reused Plex ID must not inherit an attributed request for a different
-  // media type after the original watchlist row has been removed.
+  // Invalidate requests before changing a Plex ID's historical media type.
+  // Other owners may still have stale rows and update at different times.
   if (db.prepare("SELECT 1 FROM media_items WHERE canonical_plex_item_id = ? AND media_type <> ?").get(canonicalPlexItemId, item.type)) {
-    db.prepare(`DELETE FROM seerr_request_state
-      WHERE lower(plex_item_id) = ? AND NOT EXISTS (
-        SELECT 1 FROM watchlist_cache w WHERE w.user_id = seerr_request_state.user_id AND w.plex_item_id = seerr_request_state.plex_item_id
-      )`).run(canonicalPlexItemId);
+    db.prepare("DELETE FROM seerr_request_state WHERE lower(plex_item_id) = ?").run(canonicalPlexItemId);
   }
   const mediaItem = db.prepare(`
     INSERT INTO media_items (canonical_plex_item_id, media_type)
@@ -245,8 +242,6 @@ export function batchUpsertMediaItemIdentifiers(
         SELECT mi.canonical_plex_item_id FROM media_items mi
         JOIN temp_media_item_seed seed ON seed.canonical_plex_item_id = mi.canonical_plex_item_id
         WHERE mi.media_type <> seed.media_type
-      ) AND NOT EXISTS (
-        SELECT 1 FROM watchlist_cache w WHERE w.user_id = seerr_request_state.user_id AND w.plex_item_id = seerr_request_state.plex_item_id
       )`).run();
     db.prepare(`
       UPDATE media_items

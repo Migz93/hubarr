@@ -1992,6 +1992,14 @@ test("watchlist replacement invalidates an old request when media identity chang
     db.upsertWatchlistItem(user.id, { ...movie, plexItemId: "corrected-key", discoverKey: "old-discover" });
     db.upsertWatchlistItem(user.id, { ...movie, plexItemId: "corrected-key", guids: ["tmdb://99"], discoverKey: null });
     assert.equal(db.getWatchlistItem(user.id, "corrected-key")?.discoverKey, null);
+    db.upsertUsers([{ plexUserId: "bob-uuid", username: "bob", displayName: "Bob", avatarUrl: null }]);
+    const bob = db.listUsers().find((owner) => owner.username === "bob")!;
+    db.upsertWatchlistItem(user.id, movie);
+    db.upsertSeerrRequestState({ userId: user.id, plexItemId: movie.plexItemId, tmdbId: 42, outcome: "created", seerrRequestId: 94, effectiveSeerrUserId: 501 });
+    db.upsertWatchlistItem(bob.id, { ...movie, type: "show" });
+    db.deleteWatchlistItem(user.id, movie.plexItemId);
+    db.upsertWatchlistItem(user.id, { ...movie, type: "show" });
+    assert.equal(db.getSeerrRequestState(user.id, movie.plexItemId), null);
   } finally {
     cleanup();
   }
