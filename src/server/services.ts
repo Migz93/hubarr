@@ -3361,6 +3361,7 @@ export class HubarrServices {
     return work.map((entry) => {
       const byItem = new Map<string, WatchlistItem>();
       for (const item of entry.items) {
+        if (!this.isCurrentMissingSeerrItem(entry.user.id, item)) continue;
         const tmdbId = extractTmdbId(item.guids ?? []);
         const key = tmdbId !== null ? `tmdb:${item.type}:${tmdbId}` : `plex:${item.plexItemId}`;
         if (!byItem.has(key)) {

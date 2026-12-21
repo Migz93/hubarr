@@ -2228,6 +2228,26 @@ test("ambiguous owner metadata prevents automatic and manual Seerr requests or i
     assert.equal(movieStatus.mock.callCount(), 0);
     assert.equal(importUser.mock.callCount(), 0);
     assert.equal(createRequest.mock.callCount(), 0);
+
+    // An unambiguous alias for Alice's title must remain requestable even
+    // though the conflicting Plex item sorts first for the same TMDB key.
+    db.savePlexSettings({ serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server", movieLibraryId: "movies", showLibraryId: "shows" });
+    db.upsertWatchlistItem(alice.id, { ...item, plexItemId: "z-alternate-42", title: "Z alternate" });
+    const users: Awaited<ReturnType<SeerrIntegration["getUsers"]>> = [];
+    t.mock.method(SeerrIntegration.prototype, "getUsers", async () => users);
+    t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => "11");
+    movieStatus.mock.mockImplementation(async (id: number) => {
+      assert.equal(id, 42);
+      return null;
+    });
+    importUser.mock.mockImplementation(async () => {
+      users.push({ id: 501, plexId: 11, plexUsername: "alice", username: null, displayName: null, email: "" });
+    });
+    createRequest.mock.mockImplementation(async () => ({ id: 92 }));
+    await service.runSeerrRequestSync();
+    assert.equal(importUser.mock.callCount(), 1);
+    assert.equal(createRequest.mock.callCount(), 1);
+    assert.equal(db.getSeerrRequestState(alice.id, "z-alternate-42")?.seerrRequestId, 92);
   } finally {
     cleanup();
   }
