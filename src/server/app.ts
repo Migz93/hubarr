@@ -1907,12 +1907,16 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
 
   /** Manually trigger a Seerr request for a watchlist item */
   app.post("/api/watchlists/request", requireAuth, work.handler(async (req, res) => {
-    const body = req.body as { userId?: number; plexItemId?: string };
+    const body = req.body as { userId?: number; plexItemId?: string; connectionId?: unknown };
     if (typeof body.userId !== "number" || typeof body.plexItemId !== "string" || !body.plexItemId) {
       res.status(400).json({ error: "userId and plexItemId are required." });
       return;
     }
     try {
+      if ("connectionId" in body && body.connectionId !== (db.getSeerrSettings().mappingRefreshId ?? null)) {
+        res.status(409).json({ error: "Seerr connection changed. Reload the watchlist and try again." });
+        return;
+      }
       const result = await services.triggerManualSeerrRequest(body.userId, body.plexItemId);
       res.json(result);
     } catch (err) {

@@ -151,6 +151,9 @@ test("integration routes return connection metadata and recover from unreadable 
   assert.equal((await request("/api/settings/seerr", "PATCH", staleKey)).status, 409);
   assert.equal((await request("/api/settings/seerr/test", "POST", { ...staleKey, baseUrl: seerr.baseUrl })).status, 409);
   assert.equal(calls.length, beforeStaleKey);
+  const staleRequest = await request("/api/watchlists/request", "POST", { userId: 1, plexItemId: "stale-title", connectionId: sameBaseConnectionId });
+  assert.equal(staleRequest.status, 409);
+  assert.equal(calls.length, beforeStaleKey);
   const importEnabled = await request("/api/settings/seerr", "PATCH", { autoImportPlexUsers: true });
   assert.equal(importEnabled.status, 200);
   assert.equal(importEnabled.data.autoImportPlexUsers, true);

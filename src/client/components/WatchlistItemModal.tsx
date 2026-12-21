@@ -188,7 +188,7 @@ export function WatchlistItemModal({
     let outcome: string;
     try {
       const result = await apiPost<{ outcome: string; error?: string }>("/api/watchlists/request", {
-        userId, plexItemId
+        userId, plexItemId, connectionId: seerrSettings?.connectionId ?? null
       });
       outcome = result.outcome;
       if (result.outcome === "failed") setRequestError(result.error ?? "Seerr request failed.");
