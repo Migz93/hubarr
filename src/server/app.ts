@@ -1768,12 +1768,13 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     let manualSeerrUserId: number | null | undefined = undefined;
     if ("manualSeerrUserId" in body) {
       const v = body.manualSeerrUserId;
-      if (v === null || v === undefined) {
+      if (v === null) {
         manualSeerrUserId = null;
-      } else if (v === -1 || (typeof v === "number" && v > 0)) {
+      } else if (v === -1 || (typeof v === "number" && Number.isSafeInteger(v) && v > 0)) {
         manualSeerrUserId = v;
       } else {
-        manualSeerrUserId = null;
+        res.status(400).json({ error: "manualSeerrUserId must be null, -1, or a positive integer." });
+        return;
       }
     }
 

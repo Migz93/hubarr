@@ -161,6 +161,10 @@ test("integration routes return connection metadata and recover from unreadable 
   assert.equal(skipped.data[0].canResolveMapping, true);
   const optedOut = await request(`/api/users/${watchlistUser.id}/seerr`, "PATCH", { manualSeerrUserId: -1 });
   assert.equal(optedOut.data.manualSeerrUserId, -1);
+  for (const invalid of ["-1", "auto", 0, -2, 1.5, Number.MAX_SAFE_INTEGER + 1, false]) {
+    assert.equal((await request(`/api/users/${watchlistUser.id}/seerr`, "PATCH", { manualSeerrUserId: invalid })).status, 400);
+    assert.equal(db.getSeerrUserLink(watchlistUser.id)?.manualSeerrUserId, -1);
+  }
   assert.equal((await request(stateRoute)).data[0].canResolveMapping, false);
   await request(`/api/users/${watchlistUser.id}/seerr`, "PATCH", { manualSeerrUserId: null });
   assert.equal((await request(stateRoute)).data[0].canResolveMapping, true);
