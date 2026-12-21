@@ -302,6 +302,7 @@ export function upsertWatchlistItem(db: Database.Database, userId: number, item:
   const discoverKey = item.discoverKey ?? null;
   db.transaction(() => {
     const identityChanged = invalidateCorrectedWatchlistIdentity(db, userId, item, getWatchlistItem(db, userId, item.plexItemId));
+    upsertMediaItemIdentifiers(db, item);
     db.prepare(`
       INSERT INTO watchlist_cache (
         user_id, plex_item_id, title, type, year, thumb, source, added_at, matched_rating_key, raw_payload, discover_key
@@ -316,13 +317,12 @@ export function upsertWatchlistItem(db: Database.Database, userId: number, item:
           ELSE COALESCE(excluded.matched_rating_key, matched_rating_key) END,
         source = excluded.source,
         raw_payload = excluded.raw_payload,
-        discover_key = COALESCE(excluded.discover_key, discover_key),
+        discover_key = CASE WHEN @identityChanged THEN excluded.discover_key ELSE COALESCE(excluded.discover_key, discover_key) END,
         added_at = CASE
           WHEN added_at = '2001-01-01T00:00:00.000Z' THEN excluded.added_at
           ELSE added_at
         END
     `).run({ userId, ...item, rawPayload: JSON.stringify(item), discoverKey, identityChanged: Number(identityChanged) });
-    upsertMediaItemIdentifiers(db, item);
   })();
 }
 
@@ -338,7 +338,8 @@ export function replaceWatchlistItems(db: Database.Database, userId: number, ite
   db.transaction(() => {
     const previous = new Map(getWatchlistItems(db, userId).map((item) => [item.plexItemId, item]));
     for (const item of items) {
-      if (invalidateCorrectedWatchlistIdentity(db, userId, item, previous.get(item.plexItemId) ?? null)) {
+      const oldItem = previous.get(item.plexItemId) ?? null;
+      if (invalidateCorrectedWatchlistIdentity(db, userId, item, oldItem) || !oldItem) {
         upsertMediaItemIdentifiers(db, item);
       }
     }

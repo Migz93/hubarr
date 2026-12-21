@@ -12,6 +12,11 @@ import type { HubarrDatabase } from "../../src/server/db/index.js";
 import type { SeerrStoredSettings } from "../../src/server/db/settings.js";
 import { createCapturingLogger } from "./test-helpers.js";
 
+function createSeerrService(db: HubarrDatabase): HubarrServices {
+  const { logger } = createCapturingLogger();
+  return new HubarrServices(db, logger, {} as ImageCacheService);
+}
+
 function savePlexFixture(db: HubarrDatabase): void {
   db.savePlexSettings({
     serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
@@ -28,8 +33,8 @@ function saveSeerrFixture(db: HubarrDatabase, overrides: Partial<SeerrStoredSett
   });
 }
 
-function seedEnabledAlice(db: HubarrDatabase) {
-  db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+function seedEnabledAlice(db: HubarrDatabase, plexUserId = "community-uuid") {
+  db.upsertUsers([{ plexUserId, username: "alice", displayName: "Alice", avatarUrl: null }]);
   const [user] = db.listUsers();
   db.updateUser(user.id, { enabled: true });
   return user;
@@ -175,8 +180,7 @@ test("Seerr skips unused credentials and preserves request state when its config
 
 test("disabling Seerr during a run prevents new requests for later users", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   const requesters: number[] = [];
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
   t.mock.method(SeerrIntegration.prototype, "createRequest", async (_movieId: number, _kind: string, requester: number) => {
@@ -402,8 +406,7 @@ test("automatic Seerr import targets a single Plex account and respects mappings
 
 test("Seerr automatic import rechecks opt-outs after the existing-user lookup", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
 
   try {
     saveSeerrFixture(db, { autoRequestEnabled: false });
@@ -435,8 +438,7 @@ test("Seerr automatic import rechecks opt-outs after the existing-user lookup", 
 
 test("Seerr rechecks an automatic request opt-out between titles for a newly linked user", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
 
   try {
     saveSeerrFixture(db);
@@ -468,8 +470,7 @@ test("Seerr rechecks an automatic request opt-out between titles for a newly lin
 
 test("Seerr defers unresolved identity conflicts until Plex verification succeeds", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   let plexId: string | null = null;
   let plexAvailable = false;
   let users = [
@@ -549,8 +550,7 @@ test("Seerr defers unresolved identity conflicts until Plex verification succeed
 
 test("queued manual Seerr import reloads watchlist eligibility and reports only the current attempt", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   let started = Promise.withResolvers<void>();
   let proceed = Promise.withResolvers<void>();
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
@@ -664,8 +664,7 @@ test("queued manual Seerr import reloads watchlist eligibility and reports only 
 
 test("Seerr connection changes stop queued writes until automatic mappings have been refreshed", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   let mappingAvailable = false;
   const requests: number[] = [];
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (tmdbId: number) =>
@@ -725,8 +724,7 @@ test("Seerr connection changes stop queued writes until automatic mappings have 
 
 test("Seerr does not import or request a title removed during identity lookup", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
 
   try {
     saveSeerrFixture(db);
@@ -755,8 +753,7 @@ test("Seerr does not import or request a title removed during identity lookup", 
 
 test("a username changed during connection reconciliation invalidates the old automatic mapping", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
     { id: 501, plexUsername: "unrelated", plexId: 99, username: null, displayName: null, email: "" },
     { id: 801, plexUsername: "alice", plexId: 11, username: null, displayName: null, email: "" }
@@ -795,8 +792,7 @@ test("a username changed during connection reconciliation invalidates the old au
 
 test("a newly required Seerr mapping refresh prevents in-flight automatic and manual requests", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
     const revision = db.getSeerrSettingsRevision();
     db.updateSeerrSettings({ enabled: false });
@@ -826,8 +822,7 @@ test("a newly required Seerr mapping refresh prevents in-flight automatic and ma
 
 test("legacy automatic service-account links are refreshed before a manual request", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   const seerrUsers = [
     { id: 506, plexUsername: null, plexId: null, username: "Hubarr", displayName: null, email: "hubarr@hubarr.local" },
   ] as Array<{ id: number; plexUsername: string | null; plexId: number | null; username: string | null; displayName: string | null; email: string }>;
@@ -872,8 +867,7 @@ test("legacy automatic service-account links are refreshed before a manual reque
 
 test("settings reconciliation clears obsolete unlinked states for manual requests", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
     { id: 501, plexUsername: "alice", username: null, displayName: null, email: "" }
   ]);
@@ -893,8 +887,7 @@ test("settings reconciliation clears obsolete unlinked states for manual request
 
 test("a Plex connection change during identity lookup prevents account import", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
 
   try {
     const connection = {
@@ -930,8 +923,7 @@ test("a Plex connection change during identity lookup prevents account import", 
 
 test("manual-only Seerr requests retry identity verification without importing new accounts", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   let plexAvailable = false;
   let seerrUsers: Array<{ id: number; plexId: number; plexUsername: string; username: null; displayName: null; email: string }> = [
     { id: 501, plexId: 11, plexUsername: "previous-name", username: null, displayName: null, email: "" }
@@ -987,8 +979,7 @@ test("manual-only Seerr requests retry identity verification without importing n
 
 test("a queued manual request discards availability from a superseded Seerr connection", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
 
   try {
     db.saveSeerrSettings({
@@ -1020,8 +1011,7 @@ test("a queued manual request discards availability from a superseded Seerr conn
 
 test("queued newly linked and direct manual requests share one Seerr submission and handle conflicts", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   const started = Promise.withResolvers<void>();
   const proceed = Promise.withResolvers<void>();
   let accepted = false;
@@ -1063,8 +1053,7 @@ test("queued newly linked and direct manual requests share one Seerr submission 
 
 test("a completed manual request retains its Seerr outcome if Plex availability changes during submission", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
     { id: 501, plexUsername: "alice", username: null, displayName: null, email: "" }
   ]);
@@ -1096,8 +1085,7 @@ test("a completed manual request retains its Seerr outcome if Plex availability 
 
 test("completed Seerr requests are reported without caching against a corrected title identity", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
     { id: 501, plexUsername: "alice", username: null, displayName: null, email: "" }
   ]);
@@ -1142,8 +1130,7 @@ test("completed Seerr requests are reported without caching against a corrected 
 
 test("Seerr is rechecked before importing an account for a title requested during identity lookup", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   let requested = false;
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => []);
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () =>
@@ -1198,8 +1185,7 @@ test("Seerr is rechecked before importing an account for a title requested durin
 
 test("a failed pre-import status lookup does not block later titles for the same user", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   let imported = false;
   let firstLookups = 0;
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => imported ? [
@@ -1236,8 +1222,7 @@ test("a failed pre-import status lookup does not block later titles for the same
 
 test("a Seerr 404 for a movie or show cannot cause an account import", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   let imported = false;
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => imported ? [
     { id: 501, plexId: 11, plexUsername: "alice", username: null, displayName: null, email: "" }
@@ -1289,8 +1274,7 @@ test("a Seerr 404 for a movie or show cannot cause an account import", async (t)
 
 test("a replacement Seerr instance cannot reuse a stale manual mapping for an imported user", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   const users: Array<{ id: number; plexId: number; plexUsername: string; username: null; displayName: null; email: string }> = [];
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => users);
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
@@ -1350,8 +1334,7 @@ test("a replacement Seerr instance cannot reuse a stale manual mapping for an im
 
 test("malformed Seerr user-list pages stop targeted import until a complete list is available", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   let mode: "invalid-first" | "invalid-later" | "changed-pagination" | "invalid-plex-id" | "complete" = "invalid-first";
   let imported = false;
   t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => "11");
@@ -1408,8 +1391,7 @@ test("malformed Seerr user-list pages stop targeted import until a complete list
 
 test("an available movie cannot suppress importing for a show with the same TMDB ID", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   const seerrUsers: Awaited<ReturnType<SeerrIntegration["getUsers"]>> = [];
   const imports: string[] = [];
   const requests: Array<{ tmdbId: number; mediaType: string; requester: number }> = [];
@@ -1453,8 +1435,7 @@ test("an available movie cannot suppress importing for a show with the same TMDB
 
 test("a title removed during final status lookup does not suppress later requests", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   try {
     saveSeerrFixture(db);
     db.upsertUsers([
@@ -1493,8 +1474,7 @@ test("a title removed during final status lookup does not suppress later request
 
 test("an in-flight existing-title lookup cannot restore an opted-out unlinked user's terminal state", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   try {
@@ -1520,8 +1500,7 @@ test("an in-flight existing-title lookup cannot restore an opted-out unlinked us
 
 test("opting out after linking prevents a later title from caching stale terminal state", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   try {
@@ -1555,8 +1534,7 @@ test("opting out after linking prevents a later title from caching stale termina
 
 test("a stale automatic lookup does not erase a newer manual request after automatic opt-out", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   try {
@@ -1672,8 +1650,7 @@ for (const delayedLookup of ["status", "mapping"]) {
 
 test("removal of a skipped state during linking does not discard the pending title", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   try {
@@ -1707,8 +1684,7 @@ test("removal of a skipped state during linking does not discard the pending tit
 
 test("queued missing-ID work cannot overwrite a newer request for corrected Plex metadata", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   try {
     saveSeerrFixture(db, { autoImportPlexUsers: false });
     const user = seedEnabledAlice(db);
@@ -1730,8 +1706,7 @@ test("queued missing-ID work cannot overwrite a newer request for corrected Plex
 
 test("a grouped title requests against the selected owner's Plex watchlist identity", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   try {
     savePlexFixture(db);
     saveSeerrFixture(db);
@@ -1817,13 +1792,10 @@ test("removed watchlist owners cannot leave unlinked terminal observations block
 
 test("an unresolved mapping does not erase a previously confirmed Seerr request", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   try {
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db, "alice-uuid");
     const item = missingItem("movie-42", "Previously requested");
     db.upsertWatchlistItem(user.id, item);
     db.upsertSeerrRequestState({
@@ -1876,8 +1848,7 @@ test("an unresolved mapping does not erase a previously confirmed Seerr request"
 
 test("opting out before queued user work preserves previous confirmed requests", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   try {
     saveSeerrFixture(db);
     db.upsertUsers([
@@ -1907,14 +1878,11 @@ test("opting out before queued user work preserves previous confirmed requests",
 
 test("linking a user for another title never attributes someone else's existing request", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   try {
     savePlexFixture(db);
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db, "alice-uuid");
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "A existing"));
     db.upsertWatchlistItem(user.id, missingItem("movie-2", "Z missing"));
     const remoteUsers: Awaited<ReturnType<SeerrIntegration["getUsers"]>> = [];
@@ -1947,13 +1915,10 @@ test("linking a user for another title never attributes someone else's existing 
 
 test("manual-only successful unattributed retry clears an obsolete failure", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   try {
     saveSeerrFixture(db, { autoRequestEnabled: false, autoImportPlexUsers: false });
-    db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db, "alice-uuid");
     db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     db.upsertSeerrRequestState({ userId: user.id, plexItemId: "movie-1", outcome: "failed", lastError: "Previous failure" });
@@ -1971,15 +1936,12 @@ test("manual-only successful unattributed retry clears an obsolete failure", asy
 
 test("upgrading the mapping policy refreshes legacy local-only automatic mappings", async (t) => {
   const { db, dataDir, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   const raw = new Database(path.join(dataDir, "hubarr.db"));
   try {
     saveSeerrFixture(db, { autoImportPlexUsers: false });
     raw.prepare("UPDATE settings SET value = json_remove(value, '$.mappingPolicyVersion') WHERE key = 'seerr'").run();
-    db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db, "alice-uuid");
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
     t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
@@ -2018,6 +1980,18 @@ test("watchlist replacement invalidates an old request when media identity chang
     db.upsertWatchlistItem(user.id, { ...corrected, plexItemId: "old-title-42" });
     db.upsertSeerrRequestState({ userId: user.id, plexItemId: "old-title-42", tmdbId: 42, outcome: "created", seerrRequestId: 92, effectiveSeerrUserId: 501 });
     assert.deepEqual(db.listSeerrRequestStatesForItem(movie.plexItemId), []);
+    db.deleteWatchlistItem(user.id, "old-title-42");
+    const readded = { ...movie, plexItemId: "old-title-42", discoverKey: null };
+    db.batchUpsertMediaItemIdentifiers([readded]);
+    db.upsertWatchlistItem(user.id, readded);
+    assert.equal(db.getSeerrRequestState(user.id, readded.plexItemId), null);
+    db.upsertSeerrRequestState({ userId: user.id, plexItemId: readded.plexItemId, tmdbId: 42, outcome: "created", seerrRequestId: 93, effectiveSeerrUserId: 501 });
+    db.deleteWatchlistItem(user.id, readded.plexItemId);
+    db.upsertWatchlistItem(user.id, { ...readded, type: "show" });
+    assert.equal(db.getSeerrRequestState(user.id, readded.plexItemId), null);
+    db.upsertWatchlistItem(user.id, { ...movie, plexItemId: "corrected-key", discoverKey: "old-discover" });
+    db.upsertWatchlistItem(user.id, { ...movie, plexItemId: "corrected-key", guids: ["tmdb://99"], discoverKey: null });
+    assert.equal(db.getWatchlistItem(user.id, "corrected-key")?.discoverKey, null);
   } finally {
     cleanup();
   }
@@ -2025,8 +1999,7 @@ test("watchlist replacement invalidates an old request when media identity chang
 
 test("ambiguous owner metadata prevents automatic and manual Seerr requests or imports", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   try {
     saveSeerrFixture(db);
     db.upsertUsers([
@@ -2082,8 +2055,7 @@ test("ambiguous owner metadata prevents automatic and manual Seerr requests or i
 
 test("an available equivalent Plex alias prevents importing or requesting for an unmatched alias", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
-  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const service = createSeerrService(db);
   try {
     saveSeerrFixture(db);
     db.upsertUsers([
