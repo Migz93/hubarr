@@ -3776,6 +3776,14 @@ export class HubarrServices {
     let mappingAttempted = false;
 
     const recordExisting = (item: WatchlistItem, tmdbId: number, evaluation: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>) => {
+      if (!requesterSeerrUserId) {
+        const currentLink = this.db.getSeerrUserLink(friend.id);
+        const currentUser = this.db.getUser(friend.id);
+        const currentAutoRequest = currentLink?.autoRequestEnabledOverride ?? this.db.getSeerrSettings().autoRequestEnabled;
+        if (currentLink?.manualSeerrUserId != null || currentUser?.username !== friend.username ||
+            (!currentUser.enabled && !this.db.getAppSettings().trackAllUsers) ||
+            (!options.manualRequest && !currentAutoRequest)) return;
+      }
       // Item is already known to Seerr — update cached state and move on
       const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
       const savedState = this.db.upsertSeerrRequestState({
