@@ -189,7 +189,7 @@ test("disabling Seerr during a run prevents new requests for later users", async
 
 test("automatic Seerr import targets a single Plex account and respects mappings and request preferences", async (t) => {
   const { db, cleanup } = createTestDatabase();
-  const { logger } = createCapturingLogger();
+  const { logger, entries } = createCapturingLogger();
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   const seerrUsers: Array<{ id: number; plexUsername: string | null; plexId: number | null; username?: string; email?: string }> = [
     { id: 501, plexUsername: "previous-username", plexId: 12 },
@@ -328,14 +328,16 @@ test("automatic Seerr import targets a single Plex account and respects mappings
     assert.equal(db.getUserPlexNumericId(userId("existing")), "12");
     // A local username collision during a Plex outage cannot replace the
     // account which Hubarr previously verified by numeric ID.
-    seerrUsers.push({ id: 506, plexUsername: null, plexId: null, username: "existing" });
+    seerrUsers.push({ id: 508, plexUsername: null, plexId: null, username: "existing" });
     plexLookupAvailable = false;
+    const beforeRefresh = entries.length;
     await service.runSeerrRequestSync({
       mode: "all",
       triggeredBy: "settings",
       settingsRevision: db.getSeerrSettingsRevision()
     });
     assert.equal(db.getSeerrUserLink(userId("existing"))?.effectiveSeerrUserId, 501);
+    assert.equal(entries.slice(beforeRefresh).filter((entry) => entry.message === "Seerr user auto-match updated").length, names.length);
     seerrUsers.pop();
     // A later Seerr connection can reuse the same record ID for another Plex account.
     // With no matching username or Plex ID, it must never retain the old link.
