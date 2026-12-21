@@ -3785,8 +3785,9 @@ export class HubarrServices {
           (request.requestedBy?.id == null || request.requestedBy.id === previousState.effectiveSeerrUserId))
         ? previousState
         : null;
-      const cacheObservation = Boolean(requesterSeerrUserId || confirmedRequest) || currentAutoRequest;
       const seerrRequestId = confirmedRequest?.seerrRequestId ?? evaluation.seerrRequestId;
+      const attributed = seerrRequestId != null;
+      const cacheObservation = attributed || currentAutoRequest;
       let stateChanged = false;
       if (cacheObservation) {
         const savedState = this.db.upsertSeerrRequestState({
@@ -3796,8 +3797,8 @@ export class HubarrServices {
           seerrMediaId: evaluation.seerrMediaId,
           tmdbId,
           outcome: evaluation.outcome,
-          effectiveSeerrUserId: confirmedRequest?.effectiveSeerrUserId ?? requesterSeerrUserId,
-          executionSeerrUserId: confirmedRequest?.executionSeerrUserId ?? executionSeerrUserId
+          effectiveSeerrUserId: attributed ? confirmedRequest?.effectiveSeerrUserId ?? requesterSeerrUserId : null,
+          executionSeerrUserId: attributed ? confirmedRequest?.executionSeerrUserId ?? executionSeerrUserId : null
         });
         stateChanged = this.seerrRequestStateChanged(previousState, savedState);
       } else {
@@ -3906,8 +3907,8 @@ export class HubarrServices {
       let mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>>;
       try {
         mediaInfo = item.type === "movie"
-          ? await seerr.getMovieStatus(tmdbId)
-          : await seerr.getTvStatus(tmdbId);
+          ? await seerr.getMovieStatus(tmdbId, true)
+          : await seerr.getTvStatus(tmdbId, true);
       } catch (err) {
         adoptNewRequester();
         if (!connectionIsCurrent() || !statusOwnerCurrent()) return;
@@ -4054,7 +4055,9 @@ export class HubarrServices {
         let stateChanged = false;
         // The remote result still belongs in History, but a Plex metadata
         // correction can have replaced the title behind this item identifier.
-        if (this.getCurrentSeerrItem(friend.id, item)) {
+        const attributed = response.seerrRequestId != null;
+        const cacheObservation = attributed || (canSubmitForUser() && this.db.getSeerrUserLink(friend.id)?.autoRequestEnabled);
+        if (cacheObservation && this.getCurrentSeerrItem(friend.id, item)) {
           const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
           const savedState = this.db.upsertSeerrRequestState({
             userId: friend.id,
@@ -4063,8 +4066,8 @@ export class HubarrServices {
             seerrMediaId: response.seerrMediaId,
             tmdbId,
             outcome: response.outcome,
-            effectiveSeerrUserId: requesterSeerrUserId,
-            executionSeerrUserId
+            effectiveSeerrUserId: attributed ? requesterSeerrUserId : null,
+            executionSeerrUserId: attributed ? executionSeerrUserId : null
           });
           stateChanged = this.seerrRequestStateChanged(previousState, savedState);
         }
@@ -4213,7 +4216,9 @@ export class HubarrServices {
     if (!this.isSameRequestConnection(seerrSettings, plexRevision)) {
       throw new Error("Integration connection changed during the request. Check Seerr before retrying.");
     }
-    if (this.getCurrentSeerrItem(userId, item)) {
+    const attributed = result.seerrRequestId != null;
+    const cacheObservation = attributed || result.outcome === "failed" || Boolean(this.db.getSeerrUserLink(userId)?.autoRequestEnabled);
+    if (cacheObservation && this.getCurrentSeerrItem(userId, item)) {
       this.db.upsertSeerrRequestState({
         userId,
         plexItemId,
@@ -4222,8 +4227,8 @@ export class HubarrServices {
         tmdbId,
         outcome: result.outcome,
         lastError: result.error ?? null,
-        effectiveSeerrUserId: requesterSeerrUserId,
-        executionSeerrUserId
+        effectiveSeerrUserId: attributed || result.outcome === "failed" ? requesterSeerrUserId : null,
+        executionSeerrUserId: attributed || result.outcome === "failed" ? executionSeerrUserId : null
       });
     }
 
