@@ -559,6 +559,10 @@ export class HubarrDatabase {
     seerrRepo.clearUnlinkedTerminalObservations(this.db, observations);
   }
 
+  clearSeerrFailureIfUnchanged(state: SeerrRequestState): void {
+    seerrRepo.clearSeerrFailureIfUnchanged(this.db, state);
+  }
+
   deleteSeerrRequestState(userId: number, plexItemId: string): void {
     seerrRepo.deleteSeerrRequestState(this.db, userId, plexItemId);
   }

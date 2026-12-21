@@ -3783,7 +3783,8 @@ export class HubarrServices {
         (!requesterSeerrUserId || requesterSeerrUserId === previousState.effectiveSeerrUserId) &&
         previousState.tmdbId === tmdbId && previousState.seerrRequestId != null &&
         mediaInfo?.requests?.some((request) => request.id === previousState.seerrRequestId &&
-          (request.requestedBy?.id == null || request.requestedBy.id === previousState.effectiveSeerrUserId))
+          (request.requestedBy?.id === previousState.effectiveSeerrUserId ||
+            (request.requestedBy?.id == null && previousState.outcome === "created")))
         ? previousState
         : null;
       const seerrRequestId = confirmedRequest?.seerrRequestId ?? evaluation.seerrRequestId;
@@ -3797,7 +3798,10 @@ export class HubarrServices {
           seerrRequestId,
           seerrMediaId: evaluation.seerrMediaId,
           tmdbId,
-          outcome: evaluation.outcome,
+          // Preserve the proof of a request Hubarr actually created while
+          // Seerr continues to report that exact request as pending.
+          outcome: confirmedRequest?.outcome === "created" && evaluation.outcome === "already_requested"
+            ? "created" : evaluation.outcome,
           effectiveSeerrUserId: attributed ? confirmedRequest?.effectiveSeerrUserId ?? requesterSeerrUserId : null,
           executionSeerrUserId: attributed ? confirmedRequest?.executionSeerrUserId ?? executionSeerrUserId : null
         });
@@ -4196,6 +4200,7 @@ export class HubarrServices {
       ? seerrSettings.serviceAccountSeerrUserId
       : requesterSeerrUserId;
 
+    const beforeRequest = this.db.getSeerrRequestState(userId, plexItemId);
     const seerr = this.buildSeerrIntegration(seerrSettings.baseUrl, seerrSettings.apiKey);
     const result = await seerr.checkAndRequest(
       tmdbId,
@@ -4231,6 +4236,8 @@ export class HubarrServices {
         effectiveSeerrUserId: attributed || result.outcome === "failed" ? requesterSeerrUserId : null,
         executionSeerrUserId: attributed || result.outcome === "failed" ? executionSeerrUserId : null
       });
+    } else if (!cacheObservation && beforeRequest?.outcome === "failed" && this.getCurrentSeerrItem(userId, item)) {
+      this.db.clearSeerrFailureIfUnchanged(beforeRequest);
     }
 
     this.logger.info("Manual Seerr request processed", {

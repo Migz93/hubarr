@@ -580,6 +580,13 @@ export function upsertSeerrRequestState(
   return saved;
 }
 
+export function clearSeerrFailureIfUnchanged(db: Database.Database, state: SeerrRequestState): void {
+  db.prepare(`
+    DELETE FROM seerr_request_state
+    WHERE id = ? AND updated_at = ? AND outcome = 'failed' AND last_error IS ?
+  `).run(state.id, state.updatedAt, state.lastError);
+}
+
 export function deleteSeerrRequestState(
   db: Database.Database,
   userId: number,

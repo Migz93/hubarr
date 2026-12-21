@@ -2017,11 +2017,16 @@ test("an unresolved mapping does not erase a previously confirmed Seerr request"
     assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.seerrRequestId, 90);
     db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: false });
     const state = db.getSeerrRequestState(user.id, item.plexItemId);
-    assert.equal(state?.outcome, "already_requested");
+    assert.equal(state?.outcome, "created");
     assert.equal(state?.seerrRequestId, 90);
     assert.equal(state?.effectiveSeerrUserId, 501);
     assert.equal(state?.executionSeerrUserId, 502);
     assert.ok(db.listSeerrRequestedPlexItemIds([item.plexItemId]).has(item.plexItemId));
+    db.upsertSeerrRequestState({ userId: user.id, plexItemId: item.plexItemId, tmdbId: 42, outcome: "already_requested", seerrRequestId: 90, effectiveSeerrUserId: 501 });
+    db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: true });
+    await service.runSeerrRequestSync();
+    assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.seerrRequestId, null);
+    assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.effectiveSeerrUserId, null);
   } finally {
     cleanup();
   }
@@ -2101,6 +2106,34 @@ test("linking a user for another title never attributes someone else's existing 
     db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1 });
     assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
     assert.equal(db.getSeerrRequestState(user.id, "movie-2")?.seerrRequestId, 91);
+  } finally {
+    cleanup();
+  }
+});
+
+test("manual-only successful unattributed retry clears an obsolete failure", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: false, autoImportPlexUsers: false, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
+    db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
+    db.upsertSeerrRequestState({ userId: user.id, plexItemId: "movie-1", outcome: "failed", lastError: "Previous failure" });
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => ({
+      id: 1, status: 2, requests: [{ id: 90, requestedBy: { id: 500 } }]
+    }));
+    const result = await service.triggerManualSeerrRequest(user.id, "movie-1");
+    assert.equal(result.outcome, "already_requested");
+    assert.equal(result.seerrRequestId, null);
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
   } finally {
     cleanup();
   }
