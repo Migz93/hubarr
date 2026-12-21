@@ -28,6 +28,13 @@ function saveSeerrFixture(db: HubarrDatabase, overrides: Partial<SeerrStoredSett
   });
 }
 
+function seedEnabledAlice(db: HubarrDatabase) {
+  db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+  const [user] = db.listUsers();
+  db.updateUser(user.id, { enabled: true });
+  return user;
+}
+
 function missingItem(id: string, title: string): WatchlistItem {
   return {
     plexItemId: id,
@@ -400,9 +407,7 @@ test("Seerr automatic import rechecks opt-outs after the existing-user lookup", 
 
   try {
     saveSeerrFixture(db, { autoRequestEnabled: false });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: true });
     t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
@@ -435,9 +440,7 @@ test("Seerr rechecks an automatic request opt-out between titles for a newly lin
 
   try {
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
       { id: 501, plexUsername: "alice", username: null, displayName: null, email: "" }
     ]);
@@ -491,9 +494,7 @@ test("Seerr defers unresolved identity conflicts until Plex verification succeed
   try {
     savePlexFixture(db);
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 301 });
 
@@ -729,9 +730,7 @@ test("Seerr does not import or request a title removed during identity lookup", 
 
   try {
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
     t.mock.method(SeerrIntegration.prototype, "getUsers", async () => {
@@ -780,9 +779,7 @@ test("a username changed during connection reconciliation invalidates the old au
       autoRequestEnabled: true, autoImportPlexUsers: false, mappingRefreshRequired: true,
       useServiceAccount: false, serviceAccountSeerrUserId: null
     });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
 
@@ -812,9 +809,7 @@ test("a newly required Seerr mapping refresh prevents in-flight automatic and ma
   });
   try {
     saveSeerrFixture(db, { autoImportPlexUsers: false });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
 
@@ -884,9 +879,7 @@ test("settings reconciliation clears obsolete unlinked states for manual request
   ]);
   try {
     saveSeerrFixture(db, { autoRequestEnabled: false, autoImportPlexUsers: false });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     db.upsertSeerrRequestState({ userId: user.id, plexItemId: "movie-1", outcome: "skipped_unlinked_user" });
 
@@ -910,9 +903,7 @@ test("a Plex connection change during identity lookup prevents account import", 
     };
     db.savePlexSettings(connection);
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
     t.mock.method(SeerrIntegration.prototype, "getUsers", async () => []);
@@ -962,9 +953,7 @@ test("manual-only Seerr requests retry identity verification without importing n
   try {
     savePlexFixture(db);
     saveSeerrFixture(db, { autoRequestEnabled: false, mappingRefreshRequired: true });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
     await service.runSeerrRequestSync();
@@ -1007,9 +996,7 @@ test("a queued manual request discards availability from a superseded Seerr conn
       autoRequestEnabled: false, autoImportPlexUsers: true, mappingRefreshRequired: false,
       useServiceAccount: false, serviceAccountSeerrUserId: null
     });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     db.upsertSeerrRequestState({ userId: user.id, plexItemId: "movie-1", outcome: "failed", lastError: "Previous failure" });
 
@@ -1052,9 +1039,7 @@ test("queued newly linked and direct manual requests share one Seerr submission 
   });
   try {
     saveSeerrFixture(db, { autoRequestEnabled: false, autoImportPlexUsers: false });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
 
     const first = service.triggerManualSeerrRequest(user.id, "movie-1");
@@ -1087,9 +1072,7 @@ test("a completed manual request retains its Seerr outcome if Plex availability 
 
   try {
     saveSeerrFixture(db, { autoImportPlexUsers: false });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     const item = missingItem("movie-1", "Missing");
     db.upsertWatchlistItem(user.id, item);
 
@@ -1122,9 +1105,7 @@ test("completed Seerr requests are reported without caching against a corrected 
 
   try {
     saveSeerrFixture(db, { autoRequestEnabled: false, autoImportPlexUsers: false });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     const first = missingItem("movie-1", "Original title");
     const second = missingItem("movie-3", "Another title");
     db.replaceWatchlistItems(user.id, [first, second]);
@@ -1182,9 +1163,7 @@ test("Seerr is rechecked before importing an account for a title requested durin
   try {
     savePlexFixture(db);
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
 
     await service.runSeerrRequestSync();
@@ -1240,9 +1219,7 @@ test("a failed pre-import status lookup does not block later titles for the same
   try {
     savePlexFixture(db);
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     const items = [missingItem("movie-1", "First"), missingItem("movie-2", "Second")];
     db.replaceWatchlistItems(user.id, items);
 
@@ -1284,9 +1261,7 @@ test("a Seerr 404 for a movie or show cannot cause an account import", async (t)
   try {
     savePlexFixture(db);
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     const items: WatchlistItem[] = [
       missingItem("movie-1", "Unresolvable movie"),
       { ...missingItem("show-2", "Unresolvable show"), type: "show" },
@@ -1404,9 +1379,7 @@ test("malformed Seerr user-list pages stop targeted import until a complete list
   try {
     savePlexFixture(db);
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
 
     await service.runSeerrRequestSync();
@@ -1455,9 +1428,7 @@ test("an available movie cannot suppress importing for a show with the same TMDB
   try {
     savePlexFixture(db);
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-21", "A movie"));
     db.upsertWatchlistItem(user.id, { ...missingItem("show-21", "Z show"), type: "show" });
     await service.runSeerrRequestSync();
@@ -1528,9 +1499,7 @@ test("an in-flight existing-title lookup cannot restore an opted-out unlinked us
   const finish = Promise.withResolvers<void>();
   try {
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
       started.resolve();
@@ -1557,9 +1526,7 @@ test("opting out after linking prevents a later title from caching stale termina
   const finish = Promise.withResolvers<void>();
   try {
     saveSeerrFixture(db, { autoImportPlexUsers: false });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "A missing"));
     db.upsertWatchlistItem(user.id, missingItem("movie-2", "Z existing"));
     t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
@@ -1594,9 +1561,7 @@ test("a stale automatic lookup does not erase a newer manual request after autom
   const finish = Promise.withResolvers<void>();
   try {
     saveSeerrFixture(db);
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     let lookups = 0;
@@ -1632,9 +1597,7 @@ test("a stale mapping lookup failure cannot overwrite a newer manual request", a
   const finish = Promise.withResolvers<void>();
   try {
     saveSeerrFixture(db, { autoRequestEnabled: false });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
     t.mock.method(SeerrIntegration.prototype, "getUsers", async () => {
@@ -1715,9 +1678,7 @@ test("removal of a skipped state during linking does not discard the pending tit
   const finish = Promise.withResolvers<void>();
   try {
     saveSeerrFixture(db, { autoImportPlexUsers: false });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     const item = missingItem("movie-1", "Missing");
     db.upsertWatchlistItem(user.id, item);
     db.upsertSeerrRequestState({ userId: user.id, plexItemId: item.plexItemId, outcome: "skipped_unlinked_user" });
@@ -1750,9 +1711,7 @@ test("queued missing-ID work cannot overwrite a newer request for corrected Plex
   const service = new HubarrServices(db, logger, {} as ImageCacheService);
   try {
     saveSeerrFixture(db, { autoImportPlexUsers: false });
-    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
-    const [user] = db.listUsers();
-    db.updateUser(user.id, { enabled: true });
+    const user = seedEnabledAlice(db);
     db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
     const item = missingItem("movie-1", "Missing");
     const stale = { ...item, guids: [] };
