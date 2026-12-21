@@ -442,15 +442,17 @@ export class SeerrIntegration {
    * @param executionSeerrUserId - Seerr user ID of the account performing the request
    *   (recorded for audit; the admin API key is always used for execution)
    * @param assertEligible - Revalidate the local connection and request eligibility after the status lookup.
+   * @param connectionId - Distinguish request locks across Seerr connection replacements.
    */
   async checkAndRequest(
     tmdbId: number,
     mediaType: "movie" | "show",
     requesterSeerrUserId: number,
     executionSeerrUserId: number,
-    assertEligible?: () => void
+    assertEligible?: () => void,
+    connectionId?: string
   ): Promise<SeerrCheckResult> {
-    const lockKey = `${this.baseUrl}:${mediaType}:${tmdbId}:${requesterSeerrUserId}`;
+    const lockKey = JSON.stringify([this.baseUrl, connectionId ?? "", mediaType, tmdbId, requesterSeerrUserId]);
     const existingLock = SeerrIntegration.requestLocks.get(lockKey);
     if (existingLock) {
       this.logger.info("Seerr request deduplicated by in-flight lock", {

@@ -3,7 +3,7 @@ import path from "node:path";
 import test from "node:test";
 import Database from "better-sqlite3";
 import type { WatchlistItem } from "../../src/shared/types.js";
-import { SeerrIntegration } from "../../src/server/integrations/seerr.js";
+import { SeerrHttpError, SeerrIntegration } from "../../src/server/integrations/seerr.js";
 import { PlexIntegration } from "../../src/server/integrations/plex.js";
 import { HubarrServices } from "../../src/server/services.js";
 import type { ImageCacheService } from "../../src/server/image-cache.js";
@@ -1001,6 +1001,55 @@ test("a queued manual request discards availability from a superseded Seerr conn
     const run = db.getSyncRunWithItems(db.listSyncRuns(1)[0].id);
     assert.ok(!run?.items.some((item) => item.action === "seerr.request.existing"));
   } finally {
+    cleanup();
+  }
+});
+
+test("queued newly linked and direct manual requests share one Seerr submission and handle conflicts", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const started = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  let accepted = false;
+  t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
+    { id: 501, plexUsername: "alice", username: null, displayName: null, email: "" }
+  ]);
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () =>
+    accepted ? { id: 600, status: 2, requests: [{ id: 42, requestedBy: { id: 501 } }] } : null
+  );
+  const createRequest = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => {
+    started.resolve();
+    await proceed.promise;
+    accepted = true;
+    throw new SeerrHttpError(409, "Request already exists");
+  });
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: false, autoImportPlexUsers: false, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
+
+    const first = service.triggerManualSeerrRequest(user.id, "movie-1");
+    await started.promise;
+    assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 501);
+    const second = service.triggerManualSeerrRequest(user.id, "movie-1");
+    proceed.resolve();
+    const results = await Promise.all([first, second]);
+    assert.equal(createRequest.mock.callCount(), 1);
+    for (const result of results) {
+      assert.equal(result.outcome, "already_requested");
+      assert.equal(result.seerrRequestId, 42);
+    }
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "already_requested");
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, 42);
+  } finally {
+    proceed.resolve();
     cleanup();
   }
 });

@@ -3917,50 +3917,57 @@ export class HubarrServices {
       }
 
       // Settings and user mappings can change during any of the API reads above.
-      // Recheck eligibility immediately before every request write.
-      const currentLink = this.db.getSeerrUserLink(friend.id);
-      const currentUser = this.db.getUser(friend.id);
-      if (!connectionIsCurrent() || !currentLink ||
-          (!options.manualRequest && !currentLink.autoRequestEnabled) || currentLink.effectiveSeerrUserId !== requesterSeerrUserId ||
-          currentUser?.username !== friend.username || (!currentUser.enabled && !this.db.getAppSettings().trackAllUsers)) {
-        return;
-      }
+      // The same request lock and conflict handling serve sync and manual writes;
+      // the lock owner rechecks eligibility immediately before any submission.
+      const canSubmit = () => {
+        const currentLink = this.db.getSeerrUserLink(friend.id);
+        const currentUser = this.db.getUser(friend.id);
+        return connectionIsCurrent() && currentLink?.effectiveSeerrUserId === requesterSeerrUserId &&
+          (options.manualRequest || currentLink.autoRequestEnabled) && currentUser?.username === friend.username &&
+          (currentUser.enabled || this.db.getAppSettings().trackAllUsers) &&
+          this.isCurrentMissingSeerrItem(friend.id, item);
+      };
 
-      if (!this.isCurrentMissingSeerrItem(friend.id, item)) continue;
-      // Auto-request is enabled — create the request
+      if (!canSubmit()) return;
       try {
-        const response = await seerr.createRequest(tmdbId, item.type, requesterSeerrUserId, executionSeerrUserId);
+        const response = await seerr.checkAndRequest(
+          tmdbId,
+          item.type,
+          requesterSeerrUserId,
+          executionSeerrUserId ?? requesterSeerrUserId,
+          () => {
+            if (!canSubmit()) throw new Error("Seerr request eligibility changed before submission.");
+          },
+          seerrSettings.mappingRefreshId
+        );
+        if (!canSubmit()) return;
+        if (response.outcome === "failed") throw new Error(response.error ?? "Seerr request failed.");
 
-        this.logger.info("Seerr request created", {
-          tmdbId, mediaType: item.type,
-          seerrRequestId: response.id,
-          requesterSeerrUserId, executionSeerrUserId
-        });
-        if (!connectionIsCurrent()) return;
-
-        this.db.upsertSeerrRequestState({
+        const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+        const savedState = this.db.upsertSeerrRequestState({
           userId: friend.id,
           plexItemId: item.plexItemId,
-          seerrRequestId: response.id,
-          seerrMediaId: response.media?.id ?? null,
+          seerrRequestId: response.seerrRequestId,
+          seerrMediaId: response.seerrMediaId,
           tmdbId,
-          outcome: "created",
+          outcome: response.outcome,
           effectiveSeerrUserId: requesterSeerrUserId,
           executionSeerrUserId
         });
-        this.db.addSyncRunItem(runId, "seerr.request.created", "success", {
+        this.db.addSyncRunItem(runId, response.outcome === "created" ? "seerr.request.created" : "seerr.request.existing", "success", {
           userId: friend.id,
           displayName: friend.displayName,
           plexItemId: item.plexItemId,
           title: item.title,
           type: item.type,
           tmdbId,
-          outcome: "created",
-          seerrRequestId: response.id,
-          seerrMediaId: response.media?.id ?? null
+          outcome: response.outcome,
+          seerrRequestId: response.seerrRequestId,
+          seerrMediaId: response.seerrMediaId,
+          stateChanged: this.seerrRequestStateChanged(previousState, savedState)
         }, friend.id);
       } catch (err) {
-        if (!connectionIsCurrent()) return;
+        if (!canSubmit()) return;
         const error = err instanceof Error ? err.message : String(err);
         this.logger.error("Seerr request creation failed", { tmdbId, mediaType: item.type, error });
         this.db.upsertSeerrRequestState({
@@ -4078,7 +4085,8 @@ export class HubarrServices {
         if (!this.isCurrentMissingSeerrItem(userId, item)) {
           throw new Error("This title is no longer missing from the user’s watchlist. No request submitted.");
         }
-      }
+      },
+      seerrSettings.mappingRefreshId
     );
 
     if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired ||

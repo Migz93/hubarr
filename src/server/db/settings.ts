@@ -335,8 +335,8 @@ function readStoredSeerrSettings(db: Database.Database): SeerrStoredSettings {
 }
 
 export function getSeerrSettings(db: Database.Database): SeerrConfiguration {
-  const { enabled, baseUrl, autoRequestEnabled, autoImportPlexUsers, mappingRefreshRequired, useServiceAccount, serviceAccountSeerrUserId } = readStoredSeerrSettings(db);
-  return { enabled, baseUrl, autoRequestEnabled, autoImportPlexUsers, mappingRefreshRequired, useServiceAccount, serviceAccountSeerrUserId };
+  const { enabled, baseUrl, autoRequestEnabled, autoImportPlexUsers, mappingRefreshRequired, mappingRefreshId, useServiceAccount, serviceAccountSeerrUserId } = readStoredSeerrSettings(db);
+  return { enabled, baseUrl, autoRequestEnabled, autoImportPlexUsers, mappingRefreshRequired, mappingRefreshId, useServiceAccount, serviceAccountSeerrUserId };
 }
 
 export function getSeerrSettingsRevision(db: Database.Database): string | null {
