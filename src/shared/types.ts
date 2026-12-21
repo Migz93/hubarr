@@ -158,6 +158,7 @@ export interface RichItemMetadata {
 
 export interface WatchlistUser {
   userId: number;
+  plexItemId: string;
   displayName: string;
   avatarUrl: string | null;
   addedAt: string;

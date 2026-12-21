@@ -30,6 +30,7 @@ type BaseWatchlistItemGroup = {
   seerrRequested: boolean;
   memberItemIds: Set<string>;
   userAddedAt: Map<number, string>;
+  userItemIds: Map<number, string>;
 };
 
 class ItemDisjointSet {
@@ -170,6 +171,7 @@ function buildMergedWatchlistGroups(
       const currentAddedAt = existing.userAddedAt.get(row.userId);
       if (!currentAddedAt || row.addedAt > currentAddedAt) {
         existing.userAddedAt.set(row.userId, row.addedAt);
+        existing.userItemIds.set(row.userId, row.plexItemId);
       }
       if (row.addedAt > existing.addedAt) {
         existing.addedAt = row.addedAt;
@@ -198,7 +200,8 @@ function buildMergedWatchlistGroups(
       plexAvailable: Boolean(row.matchedRatingKey),
       seerrRequested: false,
       memberItemIds: new Set([row.plexItemId]),
-      userAddedAt: new Map([[row.userId, row.addedAt]])
+      userAddedAt: new Map([[row.userId, row.addedAt]]),
+      userItemIds: new Map([[row.userId, row.plexItemId]])
     });
   }
 
@@ -234,7 +237,8 @@ function buildMergedWatchlistGroups(
         plexAvailable: item.plexAvailable,
         seerrRequested: item.seerrRequested,
         memberItemIds: new Set(item.memberItemIds),
-        userAddedAt: new Map(item.userAddedAt)
+        userAddedAt: new Map(item.userAddedAt),
+        userItemIds: new Map(item.userItemIds)
       });
       continue;
     }
@@ -262,6 +266,7 @@ function buildMergedWatchlistGroups(
       const currentAddedAt = existing.userAddedAt.get(userId);
       if (!currentAddedAt || addedAt > currentAddedAt) {
         existing.userAddedAt.set(userId, addedAt);
+        existing.userItemIds.set(userId, item.userItemIds.get(userId)!);
       }
     }
   }
@@ -529,6 +534,7 @@ export function getWatchlistGrouped(
       })
       .map(([itemUserId, addedAt]) => ({
         userId: itemUserId,
+        plexItemId: item.userItemIds.get(itemUserId)!,
         displayName: userLookup.get(itemUserId)?.displayName ?? `User ${itemUserId}`,
         avatarUrl: userLookup.get(itemUserId)?.avatarUrl ?? null,
         addedAt

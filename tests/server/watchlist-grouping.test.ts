@@ -61,6 +61,8 @@ test("getWatchlistGrouped resolves transitive GUID merge chains into one item", 
 
     assert.equal(watchlist.items.length, 1);
     assert.equal(watchlist.items[0]?.users.length, 3);
+    assert.deepEqual(new Map(watchlist.items[0]?.users.map((user) => [user.userId, user.plexItemId])),
+      new Map([[cara.id, "movie-c"], [bob.id, "movie-b"], [alice.id, "movie-a"]]));
     assert.equal(watchlist.total, 1);
     assert.equal(watchlist.facets.media.movie, 1);
   } finally {

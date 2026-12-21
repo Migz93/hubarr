@@ -1842,7 +1842,9 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     };
     const states = db.listSeerrRequestStatesForItem(plexItemId).filter((state) => {
       if (state.outcome !== "skipped_missing_ids") return true;
-      const item = db.getWatchlistItems(state.userId).find((entry) => entry.plexItemId === plexItemId);
+      const items = db.getWatchlistItems(state.userId);
+      const item = items.find((entry) => entry.plexItemId === state.plexItemId)
+        ?? items.find((entry) => entry.plexItemId === plexItemId);
       // A prior sync can have skipped an item before Plex supplied the ID.
       // Keep that stale skip from suppressing the now-valid manual action.
       return !item || !extractTmdbId(item.guids ?? []);

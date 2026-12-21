@@ -234,6 +234,7 @@ export function buildDashboard(db: Database.Database): DashboardResponse {
 
     const userEntry = {
       userId: row.userId,
+      plexItemId: row.plexItemId,
       displayName: row.userDisplayName,
       avatarUrl: row.userAvatarUrl,
       addedAt: row.addedAt

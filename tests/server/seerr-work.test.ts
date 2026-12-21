@@ -1866,3 +1866,55 @@ test("queued missing-ID work cannot overwrite a newer request for corrected Plex
     cleanup();
   }
 });
+
+test("a grouped title requests against the selected owner's Plex watchlist identity", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  try {
+    db.savePlexSettings({
+      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
+      movieLibraryId: "movies", showLibraryId: "shows"
+    });
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([
+      { plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null },
+      { plexUserId: "bob-uuid", username: "bob", displayName: "Bob", avatarUrl: null }
+    ]);
+    const [alice, bob] = db.listUsers();
+    db.updateUser(alice.id, { enabled: true });
+    db.updateUser(bob.id, { enabled: true });
+    db.upsertWatchlistItem(alice.id, { ...missingItem("movie-42", "Shared"), addedAt: "2026-06-01T00:00:00.000Z" });
+    db.upsertWatchlistItem(bob.id, { ...missingItem("alternate-42", "Shared"), addedAt: "2026-05-01T00:00:00.000Z" });
+    const grouped = db.getWatchlistGrouped({ page: 1, pageSize: 20 }).items[0];
+    assert.equal(grouped.plexItemId, "movie-42");
+    const owner = grouped.users.find((user) => user.userId === bob.id);
+    assert.ok(owner);
+    assert.equal(owner.plexItemId, "alternate-42");
+    const remoteUsers: Awaited<ReturnType<SeerrIntegration["getUsers"]>> = [];
+    t.mock.method(SeerrIntegration.prototype, "getUsers", async () => remoteUsers);
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
+    t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => "12");
+    const imports: string[] = [];
+    const requests: Array<{ id: number; requester: number }> = [];
+    t.mock.method(SeerrIntegration.prototype, "importPlexUser", async (id: string) => {
+      imports.push(id);
+      remoteUsers.push({ id: 502, plexId: 12, plexUsername: "bob", username: null, displayName: null, email: "" });
+    });
+    t.mock.method(SeerrIntegration.prototype, "createRequest", async (id: number, _type: string, requester: number) => {
+      requests.push({ id, requester });
+      return { id: 90 };
+    });
+    const result = await service.triggerManualSeerrRequest(owner.userId, owner.plexItemId);
+    assert.equal(result.outcome, "created");
+    assert.deepEqual(imports, ["12"]);
+    assert.deepEqual(requests, [{ id: 42, requester: 502 }]);
+    assert.equal(db.getSeerrUserLink(alice.id), null);
+  } finally {
+    cleanup();
+  }
+});

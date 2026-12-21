@@ -175,14 +175,15 @@ export function WatchlistItemModal({
     };
   }, [item.plexItemId, seerrSettings?.enabled, item.plexAvailable]);
 
-  async function requestForUser(userId: number) {
+  async function requestForUser(user: WatchlistUser) {
+    const { userId, plexItemId } = user;
     setRequestingFor(userId);
     setRequestError(null);
     setRequestNotice(null);
     let outcome: string;
     try {
       const result = await apiPost<{ outcome: string; error?: string }>("/api/watchlists/request", {
-        userId, plexItemId: item.plexItemId
+        userId, plexItemId
       });
       outcome = result.outcome;
       if (result.outcome === "failed") setRequestError(result.error ?? "Seerr request failed.");
@@ -430,7 +431,7 @@ export function WatchlistItemModal({
                           outcome={badgeOutcome}
                           url={badgeUrl}
                           isRequesting={isRequesting}
-                          onAction={() => void requestForUser(user.userId)}
+                          onAction={() => void requestForUser(user)}
                         />
                       )}
                       <span className="text-on-surface-variant text-xs flex-shrink-0">{formatWatchlistDate(user.addedAt)}</span>
