@@ -377,7 +377,7 @@ test("targeted Seerr import respects account mappings and request preferences", 
   db.upsertSeerrUserLink({ userId: userId("disabled"), autoRequestEnabledOverride: false });
   db.upsertSeerrUserLink({ userId: userId("unlinked"), manualSeerrUserId: -1 });
 
-  // A pre-existing skipped state should be cleared once a mapping is created.
+  // Clear skipped state after mapping.
   db.upsertSeerrRequestState({
     userId: userId("alice"), plexItemId: "old-item", outcome: "skipped_unlinked_user"
   });
@@ -439,7 +439,7 @@ test("targeted Seerr import respects account mappings and request preferences", 
   });
   assert.equal(db.getSeerrUserLink(userId("existing"))?.effectiveSeerrUserId, null);
 
-  // Numeric matching can recover once the correct account reappears.
+  // Recover numeric matching.
   seerrUsers[0] = { id: 505, plexUsername: "previous-username", plexId: 12 };
   plexLookupAvailable = true;
   await service.runSeerrRequestSync({
@@ -625,7 +625,7 @@ test("queued manual import revalidates eligibility and reports the current attem
   await active;
   await correctedResult;
 
-  // The same selection is preserved while a preliminary legacy mapping refresh waits.
+  // Preserve selection during mapping refresh.
   db.upsertWatchlistItem(bob.id, manualTitle);
   started = Promise.withResolvers<void>();
   proceed = Promise.withResolvers<void>();
@@ -756,7 +756,7 @@ test("Seerr does not import or request a title removed during identity lookup", 
   assert.equal(db.getSeerrUserLink(user.id), null);
 });
 
-test("a username changed during connection reconciliation invalidates the old automatic mapping", async (t) => {
+test("username changes invalidate stale reconciliation", async (t) => {
   const { db, service } = createSeerrFixture(t);
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
     seerrAccount(501, "unrelated", 99),
@@ -785,7 +785,7 @@ test("a username changed during connection reconciliation invalidates the old au
   assert.equal(createRequest.mock.callCount(), 0);
 });
 
-test("a newly required Seerr mapping refresh prevents in-flight automatic and manual requests", async (t) => {
+test("mapping refresh stops in-flight requests", async (t) => {
   const { db, service } = createSeerrFixture(t);
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
     const revision = db.getSeerrSettingsRevision();
@@ -898,7 +898,7 @@ test("a Plex connection change during identity lookup prevents account import", 
   assert.equal(db.getSeerrUserLink(user.id), null);
 });
 
-test("manual-only Seerr requests retry identity verification without importing new accounts", async (t) => {
+test("manual-only requests retry account verification", async (t) => {
   const { db, service } = createSeerrFixture(t);
   let plexAvailable = false;
   let seerrUsers: Array<{ id: number; plexId: number; plexUsername: string; username: null; displayName: null; email: string }> = [
@@ -936,7 +936,7 @@ test("manual-only Seerr requests retry identity verification without importing n
   const failed = await service.triggerManualSeerrRequest(user.id, "movie-1");
   assert.equal(failed.outcome, "failed");
   assert.match(failed.error ?? "", /No matching Seerr user found/);
-  // Failed is the state rendered as Retry in the watchlist item modal.
+  // Failed state enables Retry.
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "failed");
   assert.deepEqual(requests, [501]);
 
@@ -1005,7 +1005,7 @@ test("queued and direct requests share one submission and handle conflicts", asy
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, 42);
 });
 
-test("a completed manual request retains its Seerr outcome if Plex availability changes during submission", async (t) => {
+test("accepted manual request survives availability changes", async (t) => {
   const { db, service } = createSeerrFixture(t);
   mockAliceSeerrAccount(t, db);
   mockMissingMovie(t);
@@ -1045,7 +1045,7 @@ test("completed requests are reported without caching against a corrected title"
     return { id: tmdbId + 40 };
   });
 
-  // First request uses the newly linked queued path; second uses direct manual.
+  // Queued request, then direct manual request.
   assert.equal((await service.triggerManualSeerrRequest(user.id, first.plexItemId)).outcome, "created");
   assert.ok(db.getSyncRunWithItems(db.listSyncRuns(1)[0].id)?.items.some((entry) => entry.action === "seerr.request.created"));
   assert.equal(db.getSeerrRequestState(user.id, first.plexItemId), null);
@@ -1053,7 +1053,7 @@ test("completed requests are reported without caching against a corrected title"
   assert.equal(db.getSeerrRequestState(user.id, second.plexItemId), null);
   assert.equal(createRequest.mock.callCount(), 2);
 
-  // A positive availability response for a corrected identity is stale too.
+  // Corrected titles cannot inherit availability.
   const third = missingItem("movie-5", "Third title");
   db.upsertWatchlistItem(user.id, third);
   db.updateSeerrSettings({ autoRequestEnabled: true });
@@ -1067,7 +1067,7 @@ test("completed requests are reported without caching against a corrected title"
   assert.equal(createRequest.mock.callCount(), 2);
 });
 
-test("Seerr is rechecked before importing an account for a title requested during identity lookup", async (t) => {
+test("recheck Seerr before importing after identity lookup", async (t) => {
   const { db, service } = createSeerrFixture(t);
   let requested = false;
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => []);
@@ -1075,7 +1075,7 @@ test("Seerr is rechecked before importing an account for a title requested durin
     requested ? { id: 8, status: 2, requests: [{ id: 90, requestedBy: { id: 501 } }] } : null
   );
   t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => {
-    // Another watchlist owner's request completes while this user is resolved.
+    // Another owner requests during mapping.
     requested = true;
     return "11";
   });
@@ -1095,7 +1095,7 @@ test("Seerr is rechecked before importing an account for a title requested durin
   assert.equal(db.getSeerrUserLink(user.id), null);
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "already_requested");
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, null);
-  // A subsequent sync observes the existing request before resolving a mapping.
+  // Later sync sees the existing request.
   await service.runSeerrRequestSync();
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "already_requested");
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, null);
@@ -1202,7 +1202,7 @@ test("replacement Seerr instance requires manual mapping confirmation", async (t
   mockMissingMovie(t);
   t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => "12");
   t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => {
-    // The new server reuses the previous manual Seerr ID for Bob.
+    // Seerr reuses the manual ID for Bob.
     users.push(seerrAccount(5, "bob", 12));
   });
   const requested: Array<{ tmdbId: number; requester: number }> = [];
@@ -1560,7 +1560,7 @@ test("linking clears skipped state and retains pending title", async (t) => {
   assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.outcome, "created");
 });
 
-test("queued missing-ID work cannot overwrite a newer request for corrected Plex metadata", async (t) => {
+test("stale missing-ID work preserves newer requests", async (t) => {
   const { db, service } = createSeerrFixture(t);
   saveSeerrFixture(db, { autoImportPlexUsers: false });
   const user = seedEnabledAlice(db);
@@ -1634,7 +1634,7 @@ test("removed watchlist owners cannot leave unlinked terminal observations block
     assert.equal(db.listSeerrRequestStatesForItem(item.plexItemId).length, 0);
     assert.equal(db.listSeerrRequestedPlexItemIds([item.plexItemId]).size, 0);
   }
-  // Previously persisted orphan observations cannot block the remaining owner.
+  // Orphan observations must not block the owner.
   seedObservation();
   assert.equal(db.listSeerrRequestStatesForItem(item.plexItemId).length, 0);
   assert.equal(db.listSeerrRequestedPlexItemIds([item.plexItemId]).size, 0);
@@ -1912,7 +1912,7 @@ test("available Plex aliases prevent duplicate requests and imports", async (t) 
   assert.equal(imported.mock.callCount(), 0);
   assert.equal(created.mock.callCount(), 0);
 
-  // The compatible relationship can also run through a separate alias.
+  // Check transitive alias matching.
   db.upsertWatchlistItem(user.id, { ...item, plexItemId: "bridge-42", discoverKey: "bridge-discover-42", guids: ["imdb://tt123", "tvdb://777"] });
   db.upsertWatchlistItem(user.id, { ...item, plexItemId: "available-42", discoverKey: "available-discover-42", guids: ["tvdb://777"], matchedRatingKey: "123" });
   await service.runSeerrRequestSync();

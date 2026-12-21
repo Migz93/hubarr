@@ -22,7 +22,7 @@ import { createSessionId } from "./auth.js";
 import { LOG_LEVELS, type LogLevel, type RuntimeConfig } from "./config.js";
 import { HubarrDatabase } from "./db/index.js";
 import { PlexIntegration } from "./integrations/plex.js";
-import { SeerrHttpError, extractTmdbId } from "./integrations/seerr.js";
+import { SeerrHttpError, extractTmdbId, extractTmdbIds } from "./integrations/seerr.js";
 import { JobScheduler } from "./job-scheduler.js";
 import { Logger } from "./logger.js";
 import { createGlobalRateLimiter, createSignInRateLimiter } from "./rate-limit.js";
@@ -1868,14 +1868,14 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       const item = db.getWatchlistItem(id, selectedId);
       if (item) selectedItems.set(id, item);
     }
-    // Grouped titles may use different Plex IDs for different owners. The
-    // canonical identifier index can only store one of some shared aliases,
-    // so aggregate state for every selected owner entry.
-    const representative = Array.from(selectedItems.values()).find((item) => item.plexItemId === plexItemId);
-    const groupIds = new Set([plexItemId]);
-    for (const item of selectedItems.values()) {
-      if (!representative || item.type === representative.type) groupIds.add(item.plexItemId);
+    const representative = Array.from(selectedItems.keys(), (id) => db.getWatchlistItem(id, plexItemId)).find(Boolean);
+    const titles = [...selectedItems.values(), ...(representative ? [representative] : [])];
+    const tmdbIds = new Set(titles.flatMap((item) => extractTmdbIds(item.guids ?? [])));
+    if (tmdbIds.size > 1 || new Set(titles.map((item) => item.type)).size > 1) {
+      res.status(409).json({ error: "Watchlist media identity changed. Reload the watchlist and try again." });
+      return;
     }
+    const groupIds = new Set([plexItemId, ...titles.map((item) => item.plexItemId)]);
     const latestByUser = new Map<number, SeerrRequestState>();
     for (const itemId of groupIds) {
       for (const state of db.listSeerrRequestStatesForItem(itemId, true)) {
