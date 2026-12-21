@@ -502,8 +502,8 @@ export class SeerrIntegration {
     assertEligible?: () => void
   ): Promise<SeerrCheckResult> {
     const mediaInfo = mediaType === "movie"
-      ? await this.getMovieStatus(tmdbId)
-      : await this.getTvStatus(tmdbId);
+      ? await this.getMovieStatus(tmdbId, true)
+      : await this.getTvStatus(tmdbId, true);
     assertEligible?.();
 
     const skipResult = this.evaluateMediaInfo(mediaInfo, requesterSeerrUserId);
@@ -545,8 +545,8 @@ export class SeerrIntegration {
     } catch (err) {
       if (err instanceof SeerrHttpError && err.status === 409) {
         const refreshedMediaInfo = mediaType === "movie"
-          ? await this.getMovieStatus(tmdbId)
-          : await this.getTvStatus(tmdbId);
+          ? await this.getMovieStatus(tmdbId, true)
+          : await this.getTvStatus(tmdbId, true);
         assertEligible?.();
         const existing = this.evaluateMediaInfo(refreshedMediaInfo, requesterSeerrUserId);
 

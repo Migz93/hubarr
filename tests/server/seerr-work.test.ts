@@ -977,9 +977,10 @@ test("queued and direct requests share one submission and handle conflicts", asy
   const proceed = Promise.withResolvers<void>();
   let accepted = false;
   mockAliceSeerrAccount(t, db);
-  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () =>
-    accepted ? { id: 600, status: 2, requests: [{ id: 42, requestedBy: { id: 501 } }] } : null
-  );
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (_id: number, requireTitle: boolean) => {
+    assert.equal(requireTitle, true);
+    return accepted ? { id: 600, status: 2, requests: [{ id: 42, requestedBy: { id: 501 } }] } : null;
+  });
   const createRequest = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => {
     started.resolve();
     await proceed.promise;
@@ -1192,6 +1193,8 @@ test("Seerr 404 cannot trigger account import", async (t) => {
   assert.match(db.getSeerrRequestState(user.id, "movie-4")?.lastError ?? "", /requested movie ID/);
   await service.runSeerrRequestSync({ mode: "items", userId: user.id, items: [items[3]], triggeredBy: "rss" });
   assert.equal(importUser.mock.callCount(), 1);
+  assert.deepEqual(requests, [3]);
+  await assert.rejects(service.triggerManualSeerrRequest(user.id, "movie-4"), /requested movie ID/);
   assert.deepEqual(requests, [3]);
 });
 
