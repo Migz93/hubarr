@@ -1566,6 +1566,7 @@ test("a title removed during final status lookup does not suppress later request
     db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "A removed"));
     db.upsertWatchlistItem(user.id, missingItem("movie-2", "Z still missing"));
+    db.upsertWatchlistItem(other.id, missingItem("movie-2", "Z still missing"));
     db.upsertSeerrRequestState({ userId: other.id, plexItemId: "movie-2", tmdbId: 2, outcome: "already_requested" });
     let firstLookups = 0;
     t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (tmdbId: number) => {
@@ -1914,6 +1915,46 @@ test("a grouped title requests against the selected owner's Plex watchlist ident
     assert.deepEqual(imports, ["12"]);
     assert.deepEqual(requests, [{ id: 42, requester: 502 }]);
     assert.equal(db.getSeerrUserLink(alice.id), null);
+  } finally {
+    cleanup();
+  }
+});
+
+test("removed watchlist owners cannot leave unlinked terminal observations blocking requests", () => {
+  const { db, cleanup } = createTestDatabase();
+  try {
+    db.upsertUsers([
+      { plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null },
+      { plexUserId: "bob-uuid", username: "bob", displayName: "Bob", avatarUrl: null }
+    ]);
+    const [alice, bob] = db.listUsers();
+    db.updateUser(alice.id, { enabled: true });
+    db.updateUser(bob.id, { enabled: true });
+    const item = missingItem("movie-1", "Missing");
+    db.upsertWatchlistItem(bob.id, item);
+    const seedObservation = () => db.upsertSeerrRequestState({
+      userId: alice.id, plexItemId: item.plexItemId, tmdbId: 1, outcome: "already_requested"
+    });
+    for (const remove of [
+      () => db.deleteWatchlistItem(alice.id, item.plexItemId),
+      () => db.replaceWatchlistItems(alice.id, []),
+      () => db.deleteWatchlistItemsForUsers([alice.id])
+    ]) {
+      db.upsertWatchlistItem(alice.id, item);
+      seedObservation();
+      assert.equal(db.listSeerrRequestStatesForItem(item.plexItemId).length, 1);
+      remove();
+      assert.equal(db.getSeerrRequestState(alice.id, item.plexItemId), null);
+      assert.equal(db.listSeerrRequestStatesForItem(item.plexItemId).length, 0);
+      assert.equal(db.listSeerrRequestedPlexItemIds([item.plexItemId]).size, 0);
+    }
+    // Previously persisted orphan observations cannot block the remaining owner.
+    seedObservation();
+    assert.equal(db.listSeerrRequestStatesForItem(item.plexItemId).length, 0);
+    assert.equal(db.listSeerrRequestedPlexItemIds([item.plexItemId]).size, 0);
+    db.upsertSeerrRequestState({ userId: alice.id, plexItemId: item.plexItemId, tmdbId: 1, outcome: "created", effectiveSeerrUserId: 501 });
+    assert.equal(db.listSeerrRequestStatesForItem(item.plexItemId).length, 1);
+    assert.equal(db.listSeerrRequestedPlexItemIds([item.plexItemId]).size, 1);
   } finally {
     cleanup();
   }

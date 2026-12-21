@@ -178,6 +178,18 @@ export function clearUnlinkedTerminalObservationsForGlobalDisable(db: Database.D
   `).run();
 }
 
+export function clearUntrackedSeerrObservations(db: Database.Database, userId: number): void {
+  db.prepare(`
+    DELETE FROM seerr_request_state
+    WHERE user_id = ? AND effective_seerr_user_id IS NULL
+      AND outcome IN ('already_requested', 'already_available', 'added_directly')
+      AND NOT EXISTS (
+        SELECT 1 FROM watchlist_cache w
+        WHERE w.user_id = seerr_request_state.user_id AND w.plex_item_id = seerr_request_state.plex_item_id
+      )
+  `).run(userId);
+}
+
 export function clearUnlinkedTerminalObservations(db: Database.Database, observations: SeerrRequestState[]): void {
   const remove = db.prepare(`DELETE FROM seerr_request_state
     WHERE id = ? AND updated_at = ? AND effective_seerr_user_id IS NULL AND outcome = ?`);
@@ -233,6 +245,17 @@ function seerrMediaTypeSql(plexItemIdSql: string): string {
      WHERE mii.identifier_value = lower(${plexItemIdSql}) LIMIT 1)
   )`;
 }
+
+// Historical attributed requests remain visible. Unlinked observations
+// cannot establish availability after their owner stops tracking the title.
+const currentObservationSql = `(
+  s.effective_seerr_user_id IS NOT NULL
+  OR s.outcome IS NULL
+  OR s.outcome NOT IN ('already_requested', 'already_available', 'added_directly')
+  OR EXISTS (
+    SELECT 1 FROM watchlist_cache w WHERE w.user_id = s.user_id AND w.plex_item_id = s.plex_item_id
+  )
+)`;
 
 function compatibleSeerrMediaTypes(targetIdSql: string, stateIdSql: string): string {
   return `COALESCE(${seerrMediaTypeSql(targetIdSql)} = ${seerrMediaTypeSql(stateIdSql)}, 1)`;
@@ -379,6 +402,7 @@ export function listSeerrRequestStatesForItem(
            WHERE ti.identifier_value = 'tmdb://' || s.tmdb_id
          ))
         AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "s.plex_item_id")}
+        AND ${currentObservationSql}
       ORDER BY s.updated_at DESC, s.id DESC
     `)
     .all(normalizedPlexItemId, normalizedPlexItemId, normalizedPlexItemId, normalizedPlexItemId) as SeerrRequestStateRow[];
@@ -452,6 +476,7 @@ export function listSeerrRequestedPlexItemIds(
       SELECT 1
       FROM seerr_request_state s
       WHERE s.outcome IN (${outcomeSql})
+        AND ${currentObservationSql}
         AND ${compatibleSeerrMediaTypes("ii.plex_item_id", "s.plex_item_id")}
         AND (
           lower(s.plex_item_id) = ii.plex_item_id

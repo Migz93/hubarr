@@ -3,7 +3,7 @@ import type Database from "better-sqlite3";
 import type { WatchlistGroupedItem, WatchlistItem, WatchlistPageResponse, WatchlistSortBy } from "../../shared/types.js";
 import { mergeRawPayloadGuids } from "./guid-dedupe.js";
 import { getDiscoverKeyForPlexItemId, upsertMediaItemIdentifiers } from "./identifiers.js";
-import { listSeerrRequestedPlexItemIds } from "./seerr.js";
+import { clearUntrackedSeerrObservations, listSeerrRequestedPlexItemIds } from "./seerr.js";
 import { getAppSettings } from "./settings.js";
 import type { Logger } from "../logger.js";
 
@@ -307,8 +307,11 @@ export function clearMatchedRatingKeyByValue(db: Database.Database, ratingKey: s
 }
 
 export function deleteWatchlistItem(db: Database.Database, userId: number, plexItemId: string): number {
-  const result = db.prepare("DELETE FROM watchlist_cache WHERE user_id = ? AND plex_item_id = ?").run(userId, plexItemId);
-  return result.changes;
+  return db.transaction(() => {
+    const result = db.prepare("DELETE FROM watchlist_cache WHERE user_id = ? AND plex_item_id = ?").run(userId, plexItemId);
+    if (result.changes) clearUntrackedSeerrObservations(db, userId);
+    return result.changes;
+  })();
 }
 
 export function upsertWatchlistItem(db: Database.Database, userId: number, item: WatchlistItem): void {
@@ -348,6 +351,7 @@ export function replaceWatchlistItems(db: Database.Database, userId: number, ite
     for (const item of items) {
       insert.run({ userId, ...item, rawPayload: JSON.stringify(item), discoverKey: item.discoverKey ?? null });
     }
+    clearUntrackedSeerrObservations(db, userId);
   })();
 }
 
@@ -719,6 +723,9 @@ export function clearActivityCache(db: Database.Database): number {
 export function deleteWatchlistItemsForUsers(db: Database.Database, userIds: number[]): number {
   if (userIds.length === 0) return 0;
   const placeholders = userIds.map(() => "?").join(", ");
-  const result = db.prepare(`DELETE FROM watchlist_cache WHERE user_id IN (${placeholders})`).run(...userIds);
-  return result.changes;
+  return db.transaction(() => {
+    const result = db.prepare(`DELETE FROM watchlist_cache WHERE user_id IN (${placeholders})`).run(...userIds);
+    for (const userId of userIds) clearUntrackedSeerrObservations(db, userId);
+    return result.changes;
+  })();
 }
