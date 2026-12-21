@@ -3681,6 +3681,10 @@ export class HubarrServices {
     const canResolveMapping = requestEnabled && link?.manualSeerrUserId == null;
     const settingsRevision = this.db.getSeerrSettingsRevision();
     const plexRevision = this.db.getPlexSettingsRevision();
+    const connectionIsCurrent = () =>
+      this.db.getSeerrSettingsRevision() === settingsRevision &&
+      this.db.getPlexSettingsRevision() === plexRevision &&
+      !this.db.getSeerrSettings().mappingRefreshRequired;
     const seerr = new SeerrIntegration(
       { baseUrl: seerrSettings.baseUrl, apiKey: seerrSettings.apiKey },
       this.logger
@@ -3734,6 +3738,7 @@ export class HubarrServices {
     let mappingAttempted = false;
 
     for (const item of missingItems) {
+      if (!connectionIsCurrent()) return;
       const tmdbId = extractTmdbId(item.guids ?? []);
 
       if (!tmdbId) {
@@ -3771,6 +3776,7 @@ export class HubarrServices {
           ? await seerr.getMovieStatus(tmdbId)
           : await seerr.getTvStatus(tmdbId);
       } catch (err) {
+        if (!connectionIsCurrent()) return;
         const error = err instanceof Error ? err.message : String(err);
         this.logger.error("Seerr media status lookup failed", {
           userId: friend.id,
@@ -3803,6 +3809,9 @@ export class HubarrServices {
         continue;
       }
 
+      // A status from the prior Seerr instance cannot establish current
+      // availability or request state, including for manual-only users.
+      if (!connectionIsCurrent()) return;
       const evaluation = seerr.evaluateMediaInfo(mediaInfo, requesterSeerrUserId ?? 0);
 
       if (evaluation) {
@@ -3842,7 +3851,7 @@ export class HubarrServices {
       // Resolve the mapping only when we have a title that can be requested.
       if (!this.isCurrentMissingSeerrItem(friend.id, item)) continue;
       if (!requesterSeerrUserId) {
-        if (this.db.getSeerrSettingsRevision() !== settingsRevision || this.db.getPlexSettingsRevision() !== plexRevision) return;
+        if (!connectionIsCurrent()) return;
         if (!mappingAttempted) {
           mappingAttempted = true;
           try {
@@ -3857,7 +3866,7 @@ export class HubarrServices {
           if (!mappingError && !this.db.getSeerrUserLink(friend.id)?.effectiveSeerrUserId) mappingAttempted = false;
           continue;
         }
-        if (this.db.getSeerrSettingsRevision() !== settingsRevision || this.db.getPlexSettingsRevision() !== plexRevision) return;
+        if (!connectionIsCurrent()) return;
         const currentLink = this.db.getSeerrUserLink(friend.id);
         if ((!options.manualRequest && !(currentLink?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled)) ||
             (currentLink?.mappingStatus === "manual" && !currentLink.effectiveSeerrUserId)) return;
@@ -3911,8 +3920,7 @@ export class HubarrServices {
       // Recheck eligibility immediately before every request write.
       const currentLink = this.db.getSeerrUserLink(friend.id);
       const currentUser = this.db.getUser(friend.id);
-      if (this.db.getSeerrSettingsRevision() !== settingsRevision || this.db.getSeerrSettings().mappingRefreshRequired ||
-          this.db.getPlexSettingsRevision() !== plexRevision || !currentLink ||
+      if (!connectionIsCurrent() || !currentLink ||
           (!options.manualRequest && !currentLink.autoRequestEnabled) || currentLink.effectiveSeerrUserId !== requesterSeerrUserId ||
           currentUser?.username !== friend.username || (!currentUser.enabled && !this.db.getAppSettings().trackAllUsers)) {
         return;
@@ -3928,6 +3936,7 @@ export class HubarrServices {
           seerrRequestId: response.id,
           requesterSeerrUserId, executionSeerrUserId
         });
+        if (!connectionIsCurrent()) return;
 
         this.db.upsertSeerrRequestState({
           userId: friend.id,
@@ -3951,6 +3960,7 @@ export class HubarrServices {
           seerrMediaId: response.media?.id ?? null
         }, friend.id);
       } catch (err) {
+        if (!connectionIsCurrent()) return;
         const error = err instanceof Error ? err.message : String(err);
         this.logger.error("Seerr request creation failed", { tmdbId, mediaType: item.type, error });
         this.db.upsertSeerrRequestState({
@@ -4031,6 +4041,10 @@ export class HubarrServices {
       const runId = await this.enqueueSeerrRequestSync({
         mode: "item", userId, plexItemId, triggeredBy: "manual", settingsRevision: revision, plexRevision
       });
+      if (revision !== this.db.getSeerrSettingsRevision() || plexRevision !== this.db.getPlexSettingsRevision() ||
+          this.db.getSeerrSettings().mappingRefreshRequired) {
+        throw new Error("Integration connection changed during the queued manual request. Check Seerr before retrying.");
+      }
       const attempt = this.db.getSyncRunWithItems(runId)?.items.find((entry) =>
         entry.userId === userId && ["seerr.request.created", "seerr.request.existing", "seerr.request.failed"].includes(entry.action)
       );
@@ -4067,6 +4081,10 @@ export class HubarrServices {
       }
     );
 
+    if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired ||
+        this.db.getPlexSettingsRevision() !== plexRevision) {
+      throw new Error("Integration connection changed during the request. Check Seerr before retrying.");
+    }
     this.db.upsertSeerrRequestState({
       userId,
       plexItemId,

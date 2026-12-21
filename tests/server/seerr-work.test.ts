@@ -968,3 +968,39 @@ test("manual-only Seerr requests retry identity verification without importing n
     cleanup();
   }
 });
+
+test("a queued manual request discards availability from a superseded Seerr connection", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://old-seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: false, autoImportPlexUsers: true, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
+    db.upsertSeerrRequestState({ userId: user.id, plexItemId: "movie-1", outcome: "failed", lastError: "Previous failure" });
+
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
+      db.updateSeerrSettings({ baseUrl: "http://replacement-seerr.test", mappingRefreshRequired: true });
+      return { id: 17, status: 5 };
+    });
+    const importUser = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => assert.fail("Stale import"));
+    const request = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => assert.fail("Stale request"));
+
+    await assert.rejects(service.triggerManualSeerrRequest(user.id, "movie-1"), /connection changed/i);
+    assert.equal(importUser.mock.callCount(), 0);
+    assert.equal(request.mock.callCount(), 0);
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "failed");
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.lastError, "Previous failure");
+    const run = db.getSyncRunWithItems(db.listSyncRuns(1)[0].id);
+    assert.ok(!run?.items.some((item) => item.action === "seerr.request.existing"));
+  } finally {
+    cleanup();
+  }
+});

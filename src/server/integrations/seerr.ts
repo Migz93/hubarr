@@ -526,6 +526,7 @@ export class SeerrIntegration {
         const refreshedMediaInfo = mediaType === "movie"
           ? await this.getMovieStatus(tmdbId)
           : await this.getTvStatus(tmdbId);
+        assertEligible?.();
         const existing = this.evaluateMediaInfo(refreshedMediaInfo, requesterSeerrUserId);
 
         if (existing) {
