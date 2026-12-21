@@ -1663,3 +1663,45 @@ test("opting out after linking prevents a later title from caching stale termina
     cleanup();
   }
 });
+
+test("a stale automatic lookup does not erase a newer manual request after automatic opt-out", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  try {
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
+    db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
+    let lookups = 0;
+    t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
+      if (++lookups === 1) {
+        started.resolve();
+        await finish.promise;
+      }
+      return null;
+    });
+    const created = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => ({ id: 42 }));
+    const syncing = service.runSeerrRequestSync();
+    await started.promise;
+    db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: false });
+    const manual = await service.triggerManualSeerrRequest(user.id, "movie-1");
+    assert.equal(manual.outcome, "created");
+    finish.resolve();
+    await syncing;
+    assert.equal(created.mock.callCount(), 1);
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "created");
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, 42);
+  } finally {
+    finish.resolve();
+    cleanup();
+  }
+});

@@ -178,11 +178,12 @@ export function clearUnlinkedTerminalObservationsForGlobalDisable(db: Database.D
   `).run();
 }
 
-export function clearUnlinkedTerminalObservationsForItem(db: Database.Database, plexItemId: string): void {
-  const remove = db.prepare("DELETE FROM seerr_request_state WHERE id = ?");
-  for (const state of listSeerrRequestStatesForItem(db, plexItemId)) {
+export function clearUnlinkedTerminalObservations(db: Database.Database, observations: SeerrRequestState[]): void {
+  const remove = db.prepare(`DELETE FROM seerr_request_state
+    WHERE id = ? AND updated_at = ? AND effective_seerr_user_id IS NULL AND outcome = ?`);
+  for (const state of observations) {
     if (state.effectiveSeerrUserId === null && SEERR_PRESENT_OUTCOMES.includes(state.outcome ?? "")) {
-      remove.run(state.id);
+      remove.run(state.id, state.updatedAt, state.outcome);
     }
   }
 }

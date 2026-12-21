@@ -550,8 +550,8 @@ export class HubarrDatabase {
     return seerrRepo.upsertSeerrRequestState(this.db, input);
   }
 
-  clearUnlinkedTerminalObservationsForItem(plexItemId: string): void {
-    seerrRepo.clearUnlinkedTerminalObservationsForItem(this.db, plexItemId);
+  clearUnlinkedTerminalObservations(observations: SeerrRequestState[]): void {
+    seerrRepo.clearUnlinkedTerminalObservations(this.db, observations);
   }
 
   deleteSeerrRequestState(userId: number, plexItemId: string): void {

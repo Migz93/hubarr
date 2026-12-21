@@ -3775,15 +3775,20 @@ export class HubarrServices {
     let mappingError: string | null = null;
     let mappingAttempted = false;
 
-    const recordExisting = (item: WatchlistItem, tmdbId: number, evaluation: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>) => {
+    const statusOwnerCurrent = () => {
       const currentLink = this.db.getSeerrUserLink(friend.id);
       const currentUser = this.db.getUser(friend.id);
       const currentAutoRequest = currentLink?.autoRequestEnabledOverride ?? this.db.getSeerrSettings().autoRequestEnabled;
-      if ((currentLink?.effectiveSeerrUserId ?? null) !== requesterSeerrUserId ||
-          (!requesterSeerrUserId && currentLink?.manualSeerrUserId != null) ||
-          currentUser?.username !== friend.username ||
-          (!currentUser.enabled && !this.db.getAppSettings().trackAllUsers) ||
-          (!options.manualRequest && !currentAutoRequest)) return;
+      return (currentLink?.effectiveSeerrUserId ?? null) === requesterSeerrUserId &&
+        (Boolean(requesterSeerrUserId) || currentLink?.manualSeerrUserId == null) &&
+        currentUser?.username === friend.username &&
+        (currentUser.enabled || this.db.getAppSettings().trackAllUsers) &&
+        (options.manualRequest || currentAutoRequest);
+    };
+
+    const recordExisting = (item: WatchlistItem, tmdbId: number, evaluation: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>) => {
+      if (!statusOwnerCurrent()) return;
+      const currentAutoRequest = this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? this.db.getSeerrSettings().autoRequestEnabled;
       // A manual-only unlinked observation has no automatic refresh path.
       // Return the live outcome via History without blocking future requests.
       const cacheObservation = Boolean(requesterSeerrUserId) || currentAutoRequest;
@@ -3882,22 +3887,30 @@ export class HubarrServices {
 
       // Always fetch live Seerr state for linked users with missing items —
       // this keeps the cached state fresh regardless of whether auto-request is on.
+      const beforeStatus = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+      const earlierObservations = this.db.listSeerrRequestStatesForItem(item.plexItemId);
+      const statusStateUnchanged = () => {
+        const current = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+        if (!current || !beforeStatus) return current === beforeStatus;
+        return current.id === beforeStatus.id && current.updatedAt === beforeStatus.updatedAt &&
+          !this.seerrRequestStateChanged(beforeStatus, current);
+      };
       let mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>>;
       try {
         mediaInfo = item.type === "movie"
           ? await seerr.getMovieStatus(tmdbId)
           : await seerr.getTvStatus(tmdbId);
       } catch (err) {
-        if (!connectionIsCurrent()) return;
-        if (!this.getCurrentSeerrItem(friend.id, item)) continue;
+        if (!connectionIsCurrent() || !statusOwnerCurrent()) return;
+        if (!this.getCurrentSeerrItem(friend.id, item) || !statusStateUnchanged()) continue;
         recordMediaLookupFailure(item, tmdbId, err instanceof Error ? err.message : String(err));
         continue;
       }
 
       // A status from the prior Seerr instance cannot establish current
       // availability or request state, including for manual-only users.
-      if (!connectionIsCurrent()) return;
-      if (!this.getCurrentSeerrItem(friend.id, item)) continue;
+      if (!connectionIsCurrent() || !statusOwnerCurrent()) return;
+      if (!this.getCurrentSeerrItem(friend.id, item) || !statusStateUnchanged()) continue;
       const evaluation = seerr.evaluateMediaInfo(mediaInfo, requesterSeerrUserId ?? 0);
 
       if (evaluation) {
@@ -3907,7 +3920,7 @@ export class HubarrServices {
 
       // Item is requestable in Seerr — clear stale cached observations by
       // unlinked owners as well as this user's prior state.
-      this.db.clearUnlinkedTerminalObservationsForItem(item.plexItemId);
+      this.db.clearUnlinkedTerminalObservations(earlierObservations);
       this.db.deleteSeerrRequestState(friend.id, item.plexItemId);
 
       if (!requestEnabled) continue;
