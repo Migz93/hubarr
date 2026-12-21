@@ -1471,3 +1471,48 @@ test("malformed Seerr user-list pages stop targeted import until a complete list
     cleanup();
   }
 });
+
+test("an available movie cannot suppress importing for a show with the same TMDB ID", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  const seerrUsers: Awaited<ReturnType<SeerrIntegration["getUsers"]>> = [];
+  const imports: string[] = [];
+  const requests: Array<{ tmdbId: number; mediaType: string; requester: number }> = [];
+  t.mock.method(SeerrIntegration.prototype, "getUsers", async () => seerrUsers);
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => ({ id: 21, status: 5 }));
+  t.mock.method(SeerrIntegration.prototype, "getTvStatus", async () => null);
+  t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => "11");
+  t.mock.method(SeerrIntegration.prototype, "importPlexUser", async (id: string) => {
+    imports.push(id);
+    seerrUsers.push({ id: 501, plexId: 11, plexUsername: "alice", username: null, displayName: null, email: "" });
+  });
+  t.mock.method(SeerrIntegration.prototype, "createRequest", async (tmdbId: number, mediaType: string, requester: number) => {
+    requests.push({ tmdbId, mediaType, requester });
+    return { id: 42 };
+  });
+  try {
+    db.savePlexSettings({
+      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
+      movieLibraryId: "movies", showLibraryId: "shows"
+    });
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    db.upsertWatchlistItem(user.id, missingItem("movie-21", "A movie"));
+    db.upsertWatchlistItem(user.id, { ...missingItem("show-21", "Z show"), type: "show" });
+    await service.runSeerrRequestSync();
+    assert.deepEqual(imports, ["11"]);
+    assert.deepEqual(requests, [{ tmdbId: 21, mediaType: "show", requester: 501 }]);
+    const run = db.getSyncRunWithItems(db.listSyncRuns(1)[0].id);
+    assert.ok(run?.items.some((item) => item.action === "seerr.request.existing" && (item.details as { plexItemId?: string } | null)?.plexItemId === "movie-21"));
+    assert.equal(db.getSeerrRequestState(user.id, "show-21")?.outcome, "created");
+  } finally {
+    cleanup();
+  }
+});

@@ -3362,7 +3362,7 @@ export class HubarrServices {
       const byItem = new Map<string, WatchlistItem>();
       for (const item of entry.items) {
         const tmdbId = extractTmdbId(item.guids ?? []);
-        const key = tmdbId !== null ? `tmdb:${tmdbId}` : `plex:${item.plexItemId}`;
+        const key = tmdbId !== null ? `tmdb:${item.type}:${tmdbId}` : `plex:${item.plexItemId}`;
         if (!byItem.has(key)) {
           byItem.set(key, item);
         }
