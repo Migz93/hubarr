@@ -257,6 +257,26 @@ const currentObservationSql = `(
   )
 )`;
 
+// Prefer current cached metadata over historical aliases. A shared IMDb or
+// discover key cannot make different known TMDB titles equivalent.
+function knownTmdbIdSql(plexItemIdSql: string): string {
+  return `(
+    SELECT NULLIF(CAST(CASE
+      WHEN lower(g.value) LIKE 'tmdb://%' THEN substr(g.value, length('tmdb://') + 1)
+      ELSE substr(g.value, instr(lower(g.value), 'themoviedb://') + length('themoviedb://'))
+    END AS INTEGER), 0)
+    FROM watchlist_cache w
+    JOIN json_each(CASE WHEN json_valid(w.raw_payload) THEN w.raw_payload ELSE '{}' END, '$.guids') g
+    WHERE lower(w.plex_item_id) = lower(${plexItemIdSql})
+      AND g.type = 'text' AND (lower(g.value) LIKE 'tmdb://%' OR instr(lower(g.value), 'themoviedb://') > 0)
+    LIMIT 1
+  )`;
+}
+
+function compatibleSeerrTmdbIds(targetIdSql: string, stateIdSql: string, stateTmdbSql: string): string {
+  return `COALESCE(${knownTmdbIdSql(targetIdSql)} = COALESCE(${stateTmdbSql}, ${knownTmdbIdSql(stateIdSql)}), 1)`;
+}
+
 function compatibleSeerrMediaTypes(targetIdSql: string, stateIdSql: string): string {
   return `COALESCE(${seerrMediaTypeSql(targetIdSql)} = ${seerrMediaTypeSql(stateIdSql)}, 1)`;
 }
@@ -307,6 +327,8 @@ function findEquivalentSeerrRequestStateId(
         )
       )
       AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "s.plex_item_id")}
+      AND (lower(s.plex_item_id) = (SELECT plex_item_id FROM target_item) OR
+        ${compatibleSeerrTmdbIds("(SELECT plex_item_id FROM target_item)", "s.plex_item_id", "s.tmdb_id")})
     ORDER BY
       CASE WHEN lower(s.plex_item_id) = ? THEN 0 ELSE 1 END,
       s.updated_at DESC,
@@ -403,6 +425,7 @@ export function listSeerrRequestStatesForItem(
            WHERE ti.identifier_value = 'tmdb://' || s.tmdb_id
          ))
         AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "s.plex_item_id")}
+        AND ${compatibleSeerrTmdbIds("(SELECT plex_item_id FROM target_item)", "s.plex_item_id", "s.tmdb_id")}
         AND ${currentObservationSql}
       ORDER BY s.updated_at DESC, s.id DESC
     `)
@@ -495,6 +518,7 @@ export function listSeerrRequestedPlexItemIds(
               AND ti.identifier_value = 'tmdb://' || s.tmdb_id
           )
         )
+        AND ${compatibleSeerrTmdbIds("ii.plex_item_id", "s.plex_item_id", "s.tmdb_id")}
     )
   `).all(...normalizedPlexItemIds, ...SEERR_PRESENT_OUTCOMES) as Array<{ plexItemId: string }>;
 
@@ -625,5 +649,7 @@ export function deleteSeerrRequestState(
         )
       )
       AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "seerr_request_state.plex_item_id")}
+      AND (lower(plex_item_id) = (SELECT plex_item_id FROM target_item) OR
+        ${compatibleSeerrTmdbIds("(SELECT plex_item_id FROM target_item)", "seerr_request_state.plex_item_id", "seerr_request_state.tmdb_id")})
   `).run(normalizedPlexItemId, normalizedPlexItemId, normalizedPlexItemId, userId, normalizedPlexItemId);
 }

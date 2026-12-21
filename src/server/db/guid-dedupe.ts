@@ -32,52 +32,51 @@ export function buildGuidMergePlan(
   itemGuids: Map<string, Set<string>>,
   itemTypes: Map<string, MediaType>
 ): Map<string, string> {
-  const guidToCanonical = new Map<string, string>();
-  const mergeInto = new Map<string, string>();
+  const guidToItem = new Map<string, string>();
+  const parents = new Map<string, string>();
+  const groupTmdbId = new Map<string, number | null>();
+
+  const find = (itemId: string): string => {
+    const parent = parents.get(itemId);
+    if (!parent) return itemId;
+    const root = find(parent);
+    parents.set(itemId, root);
+    return root;
+  };
+
+  for (const [itemId, guids] of itemGuids) {
+    groupTmdbId.set(itemId, extractTmdbId(Array.from(guids)));
+  }
 
   for (const [plexItemId, guids] of itemGuids) {
     const mediaType = itemTypes.get(plexItemId);
     if (!mediaType) continue;
 
     for (const guid of guids) {
-      // Provider GUID namespaces are not globally type-scoped, so keep movie
-      // and show GUID matching separate to avoid cross-type merges.
       const scopedGuid = `${mediaType}:${guid}`;
-      const canonical = guidToCanonical.get(scopedGuid);
-      if (canonical) {
-        if (canonical !== plexItemId && !mergeInto.has(plexItemId)) {
-          mergeInto.set(plexItemId, canonical);
-        }
-      } else {
-        guidToCanonical.set(scopedGuid, plexItemId);
+      const otherItemId = guidToItem.get(scopedGuid);
+      if (!otherItemId) {
+        guidToItem.set(scopedGuid, plexItemId);
+        continue;
       }
+      const left = find(otherItemId);
+      const right = find(plexItemId);
+      if (left === right) continue;
+      const leftTmdb = groupTmdbId.get(left) ?? null;
+      const rightTmdb = groupTmdbId.get(right) ?? null;
+      // A shared non-TMDB identifier must not merge conflicting known
+      // titles, including through an intermediate item with no TMDB ID.
+      if (leftTmdb !== null && rightTmdb !== null && leftTmdb !== rightTmdb) continue;
+      parents.set(right, left);
+      groupTmdbId.set(left, leftTmdb ?? rightTmdb);
     }
   }
 
-  const resolving = new Set<string>();
-  const resolveRoot = (plexItemId: string): string => {
-    const next = mergeInto.get(plexItemId);
-    if (!next) return plexItemId;
-    if (resolving.has(plexItemId)) return next;
-
-    resolving.add(plexItemId);
-    const root = resolveRoot(next);
-    resolving.delete(plexItemId);
-
-    if (root !== next) {
-      mergeInto.set(plexItemId, root);
-    }
-
-    return root;
-  };
-
-  for (const sourceId of Array.from(mergeInto.keys())) {
-    const root = resolveRoot(sourceId);
-    if (root === sourceId) {
-      mergeInto.delete(sourceId);
-    }
+  const mergeInto = new Map<string, string>();
+  for (const itemId of parents.keys()) {
+    const root = find(itemId);
+    if (root !== itemId) mergeInto.set(itemId, root);
   }
-
   return mergeInto;
 }
 

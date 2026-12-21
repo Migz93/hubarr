@@ -2192,6 +2192,9 @@ test("watchlist replacement invalidates an old request when media identity chang
     db.upsertSeerrRequestState({ userId: user.id, plexItemId: movie.plexItemId, tmdbId: 42, outcome: "created", seerrRequestId: 91, effectiveSeerrUserId: 501 });
     db.replaceWatchlistItems(user.id, [{ ...corrected, guids: ["tmdb://99"] }]);
     assert.equal(db.getSeerrRequestState(user.id, movie.plexItemId), null);
+    db.upsertWatchlistItem(user.id, { ...corrected, plexItemId: "old-title-42" });
+    db.upsertSeerrRequestState({ userId: user.id, plexItemId: "old-title-42", tmdbId: 42, outcome: "created", seerrRequestId: 92, effectiveSeerrUserId: 501 });
+    assert.deepEqual(db.listSeerrRequestStatesForItem(movie.plexItemId), []);
   } finally {
     cleanup();
   }

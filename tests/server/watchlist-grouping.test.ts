@@ -262,3 +262,30 @@ test("getWatchlistGrouped uses deterministic item and user ordering for paginati
     cleanup();
   }
 });
+
+test("grouped views do not merge conflicting known TMDB IDs through a shared GUID", () => {
+  const { db, cleanup } = createTestDatabase();
+  try {
+    db.upsertUsers([{ plexUserId: "plex-user-1", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [alice] = db.listUsers();
+    db.updateUser(alice.id, { enabled: true });
+    for (const [id, guids] of [
+      ["movie-a", ["imdb://tt12345", "tmdb://42"]],
+      ["movie-b", ["imdb://tt12345"]],
+      ["movie-c", ["imdb://tt12345", "tmdb://99"]]
+    ] as const) {
+      db.upsertWatchlistItem(alice.id, {
+        plexItemId: id, title: id, type: "movie", year: 2024, releaseDate: null, thumb: null,
+        guids: [...guids], discoverKey: id, source: "graphql", addedAt: "2026-04-12T10:00:00.000Z", matchedRatingKey: null
+      });
+    }
+    const watchlist = db.getWatchlistGrouped({ page: 1, pageSize: 20 });
+    assert.equal(watchlist.items.length, 2);
+    assert.deepEqual(new Set(watchlist.items.map((item) => item.users[0].tmdbId)), new Set([42, 99]));
+    const dashboard = db.buildDashboard();
+    assert.equal(dashboard.recentlyAdded.length, 2);
+    assert.deepEqual(new Set(dashboard.recentlyAdded.map((item) => item.users[0].tmdbId)), new Set([42, 99]));
+  } finally {
+    cleanup();
+  }
+});

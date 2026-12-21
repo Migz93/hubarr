@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import type Database from "better-sqlite3";
 import type { WatchlistGroupedItem, WatchlistItem, WatchlistPageResponse, WatchlistSortBy } from "../../shared/types.js";
-import { mergeRawPayloadGuids, preferredWatchlistRequestAlias, watchlistRequestAlias, type WatchlistRequestAlias } from "./guid-dedupe.js";
-import { getDiscoverKeyForPlexItemId, upsertMediaItemIdentifiers } from "./identifiers.js";
+import { buildGuidMergePlan, mergeRawPayloadGuids, preferredWatchlistRequestAlias, watchlistRequestAlias, type WatchlistRequestAlias } from "./guid-dedupe.js";
+import { getDiscoverKeyForPlexItemId, normalizeIdentifierValue, upsertMediaItemIdentifiers } from "./identifiers.js";
 import { clearUntrackedSeerrObservations, listSeerrRequestedPlexItemIds } from "./seerr.js";
 import { getAppSettings } from "./settings.js";
 import { extractTmdbId } from "../integrations/seerr.js";
@@ -33,32 +33,6 @@ type BaseWatchlistItemGroup = {
   userAddedAt: Map<number, string>;
   userItemIds: Map<number, WatchlistRequestAlias>;
 };
-
-class ItemDisjointSet {
-  private readonly parent = new Map<string, string>();
-
-  add(itemId: string): void {
-    if (!this.parent.has(itemId)) {
-      this.parent.set(itemId, itemId);
-    }
-  }
-
-  find(itemId: string): string {
-    const parent = this.parent.get(itemId);
-    if (!parent || parent === itemId) return itemId;
-    const root = this.find(parent);
-    this.parent.set(itemId, root);
-    return root;
-  }
-
-  union(left: string, right: string): void {
-    const leftRoot = this.find(left);
-    const rightRoot = this.find(right);
-    if (leftRoot !== rightRoot) {
-      this.parent.set(rightRoot, leftRoot);
-    }
-  }
-}
 
 function compareRepresentativeCandidate(
   left: Pick<BaseWatchlistItemGroup, "matchedRatingKey" | "addedAt" | "userAddedAt" | "plexItemId">,
@@ -161,11 +135,9 @@ function buildMergedWatchlistGroups(
   rows: ItemSummaryRow[]
 ): BaseWatchlistItemGroup[] {
   const itemsById = new Map<string, BaseWatchlistItemGroup>();
-  const dsu = new ItemDisjointSet();
   const itemGuids = new Map<string, Set<string>>();
 
   for (const row of rows) {
-    dsu.add(row.plexItemId);
     const alias = watchlistRequestAlias(row);
 
     const existing = itemsById.get(row.plexItemId);
@@ -207,26 +179,12 @@ function buildMergedWatchlistGroups(
     });
   }
 
-  const firstItemByIdentifier = new Map<string, string>();
-  for (const [itemId, identifiers] of itemGuids) {
-    if (!itemsById.has(itemId)) continue;
-    for (const identifier of identifiers) {
-      const existing = firstItemByIdentifier.get(identifier);
-      if (existing) {
-        const existingItem = itemsById.get(existing);
-        const currentItem = itemsById.get(itemId);
-        if (existingItem && currentItem && existingItem.type === currentItem.type) {
-          dsu.union(existing, itemId);
-        }
-      } else {
-        firstItemByIdentifier.set(identifier, itemId);
-      }
-    }
-  }
+  const itemTypes = new Map(Array.from(itemsById.values(), (item) => [item.plexItemId, item.type]));
+  const mergeInto = buildGuidMergePlan(itemGuids, itemTypes);
 
   const groupsByRoot = new Map<string, BaseWatchlistItemGroup>();
   for (const item of itemsById.values()) {
-    const root = dsu.find(item.plexItemId);
+    const root = mergeInto.get(item.plexItemId) ?? item.plexItemId;
     const existing = groupsByRoot.get(root);
     if (!existing) {
       groupsByRoot.set(root, {
@@ -329,6 +287,13 @@ function invalidateCorrectedWatchlistIdentity(
     (previousTmdbId !== null && tmdbId !== null && previousTmdbId !== tmdbId);
   if (changed) {
     db.prepare("DELETE FROM seerr_request_state WHERE user_id = ? AND plex_item_id = ?").run(userId, item.plexItemId);
+    // A corrected identity must not retain a prior provider alias. Current
+    // identifiers are reinserted by the caller in the same transaction.
+    db.prepare(`
+      DELETE FROM media_item_identifiers
+      WHERE media_item_id = (SELECT id FROM media_items WHERE canonical_plex_item_id = ?)
+        AND identifier_value <> ?
+    `).run(normalizeIdentifierValue(item.plexItemId), normalizeIdentifierValue(item.plexItemId));
   }
   return changed;
 }
