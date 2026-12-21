@@ -1214,7 +1214,12 @@ test("Seerr is rechecked before importing an account for a title requested durin
     assert.equal(created.mock.callCount(), 0);
     assert.equal(db.getSeerrUserLink(user.id), null);
     assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "already_requested");
-    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, 90);
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, null);
+    // A subsequent sync observes the existing request before resolving a mapping.
+    await service.runSeerrRequestSync();
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "already_requested");
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, null);
+    assert.equal(imported.mock.callCount(), 0);
   } finally {
     cleanup();
   }

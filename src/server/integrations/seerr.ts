@@ -421,8 +421,10 @@ export class SeerrIntegration {
     }
 
     const ownRequest = requests.find((r) => r.requestedBy?.id === requesterSeerrUserId);
-    const anyRequestId = (ownRequest ?? requests[0]).id;
-    return { skip: true, outcome: "already_requested", seerrRequestId: anyRequestId, seerrMediaId: mediaInfo.id };
+    // When the watchlist owner is unlinked, we can confirm the title is
+    // requested without attributing another account's request to this user.
+    const requestId = requesterSeerrUserId > 0 ? (ownRequest ?? requests[0]).id : null;
+    return { skip: true, outcome: "already_requested", seerrRequestId: requestId, seerrMediaId: mediaInfo.id };
   }
 
   // ---------------------------------------------------------------------------
