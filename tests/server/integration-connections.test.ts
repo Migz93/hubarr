@@ -149,6 +149,22 @@ test("integration routes return connection metadata and recover from unreadable 
   assert.equal(importEnabled.data.autoImportPlexUsers, true);
   assert.equal(db.getSeerrSettings().autoImportPlexUsers, true);
   assert.equal((await request("/api/settings/seerr", "PATCH", { autoImportPlexUsers: false })).data.autoImportPlexUsers, false);
+
+  // Existing skipped states must leave the manual retry available unless
+  // the owner explicitly opted that user out of automatic matching.
+  db.upsertUsers([{ plexUserId: "fixture-watchlist-user", username: "fixture-reader", displayName: "Reader", avatarUrl: null }]);
+  const watchlistUser = db.listUsers().find((user) => user.plexUserId === "fixture-watchlist-user");
+  assert.ok(watchlistUser);
+  db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: "movie-fixture", outcome: "skipped_unlinked_user" });
+  const stateRoute = "/api/watchlists/seerr-state?plexItemId=movie-fixture";
+  const skipped = await request(stateRoute);
+  assert.equal(skipped.data[0].canResolveMapping, true);
+  const optedOut = await request(`/api/users/${watchlistUser.id}/seerr`, "PATCH", { manualSeerrUserId: -1 });
+  assert.equal(optedOut.data.manualSeerrUserId, -1);
+  assert.equal((await request(stateRoute)).data[0].canResolveMapping, false);
+  await request(`/api/users/${watchlistUser.id}/seerr`, "PATCH", { manualSeerrUserId: null });
+  assert.equal((await request(stateRoute)).data[0].canResolveMapping, true);
+
   assert.deepEqual((await request("/api/settings/seerr/test", "POST", {})).data, { ok: true, version: "3.1", userCount: 1 });
   assert.equal(calls.at(-1)?.token, seerr.apiKey);
 

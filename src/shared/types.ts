@@ -478,6 +478,11 @@ export interface SeerrRequestState {
   updatedAt: string;
 }
 
+/** The item modal may retry an unresolved automatic mapping on demand. */
+export interface SeerrRequestStateView extends SeerrRequestState {
+  canResolveMapping?: boolean;
+}
+
 /** Seerr settings sent to the client (API key never exposed). */
 export interface SeerrSettingsView {
   enabled: boolean;

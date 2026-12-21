@@ -171,7 +171,9 @@ that user+item. Eligible unlinked users use the same queued mapping and
 optional import flow as the Seerr Request Sync job,
 including a History entry. Manual requests can verify an existing account even
 when automatic requests are disabled; new Plex account import still requires an
-effective automatic-request preference and the import setting.
+effective automatic-request preference and the import setting. A previously
+unlinked automatic mapping remains manually requestable from the item modal
+unless the user was explicitly left unlinked.
 
 ---
 

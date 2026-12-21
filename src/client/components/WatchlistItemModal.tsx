@@ -4,7 +4,7 @@ import { formatWatchlistDate } from "../lib/utils";
 import { apiGet, apiPost } from "../lib/api";
 import { getPlexImageSrc } from "../lib/plexImage";
 import { useAccessibleOverlay } from "../lib/useAccessibleOverlay";
-import type { RichItemMetadata, SeerrRequestState, SeerrSettingsView, UserRecord, WatchlistUser } from "../../shared/types";
+import type { RichItemMetadata, SeerrRequestStateView, SeerrSettingsView, UserRecord, WatchlistUser } from "../../shared/types";
 
 interface ModalItem {
   plexItemId: string;
@@ -29,7 +29,7 @@ const TERMINAL_POSITIVE = new Set(["created", "already_requested", "already_avai
 // Priority order for picking the single "best" state that represents the item across all users.
 const OUTCOME_PRIORITY = ["created", "already_requested", "already_available", "added_directly", "failed", "skipped_unlinked_user", "skipped_missing_ids"];
 
-function getBestSeerrState(states: SeerrRequestState[]): SeerrRequestState | null {
+function getBestSeerrState(states: SeerrRequestStateView[]): SeerrRequestStateView | null {
   for (const outcome of OUTCOME_PRIORITY) {
     const found = states.find(s => s.outcome === outcome);
     if (found) return found;
@@ -113,7 +113,7 @@ export function WatchlistItemModal({
   useAccessibleOverlay(dialogRef, true, onClose);
   const [rich, setRich] = useState<RichItemMetadata | null>(null);
   const [enrichLoading, setEnrichLoading] = useState(true);
-  const [seerrStates, setSeerrStates] = useState<SeerrRequestState[]>([]);
+  const [seerrStates, setSeerrStates] = useState<SeerrRequestStateView[]>([]);
   const [seerrStateLoaded, setSeerrStateLoaded] = useState(false);
   const [allUsers, setAllUsers] = useState<UserRecord[]>([]);
   const [requestingFor, setRequestingFor] = useState<number | null>(null);
@@ -139,7 +139,7 @@ export function WatchlistItemModal({
       return;
     }
 
-    apiGet<SeerrRequestState[]>(`/api/watchlists/seerr-state?plexItemId=${encodeURIComponent(item.plexItemId)}`)
+    apiGet<SeerrRequestStateView[]>(`/api/watchlists/seerr-state?plexItemId=${encodeURIComponent(item.plexItemId)}`)
       .then((states) => {
         if (!cancelled) {
           setSeerrStates(states);
@@ -185,7 +185,7 @@ export function WatchlistItemModal({
     }
     // Best-effort refresh — if this fails the request already succeeded, so don't surface an error.
     try {
-      const updated = await apiGet<SeerrRequestState[]>(`/api/watchlists/seerr-state?plexItemId=${encodeURIComponent(item.plexItemId)}`);
+      const updated = await apiGet<SeerrRequestStateView[]>(`/api/watchlists/seerr-state?plexItemId=${encodeURIComponent(item.plexItemId)}`);
       setSeerrStates(updated);
     } catch (err) {
       console.error("Failed to refresh Seerr state after request", err);
@@ -379,7 +379,12 @@ export function WatchlistItemModal({
                       } else if (!userState || userState.outcome === null) {
                         badgeOutcome = "__request__";
                       }
-                      // skipped_* → no badge (nothing the user can do)
+                    }
+                    // An unresolved automatic mapping can be retried manually,
+                    // even after automatic requests are disabled. Respect an
+                    // explicit no-user choice and suppress duplicate requests.
+                    if (!hasGlobalTerminal && userState?.outcome === "skipped_unlinked_user" && userState.canResolveMapping) {
+                      badgeOutcome = "__request__";
                     }
                   }
 
