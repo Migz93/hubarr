@@ -394,20 +394,24 @@ export function getWatchlistItem(db: Database.Database, userId: number, plexItem
   return row ? rowToWatchlistItem(row) : null;
 }
 
-export function hasAvailableWatchlistAlias(db: Database.Database, userId: number, item: WatchlistItem): boolean {
+export function hasAvailableWatchlistAlias(
+  db: Database.Database, userId: number, item: WatchlistItem, availability: Map<string, Set<string>>
+): boolean {
   const tmdbId = extractTmdbId(item.guids ?? []);
   if (tmdbId === null) return false;
   // Use the same owner scope as the grouped watchlist. An explicit action
   // for a disabled owner uses that owner's own watchlist.
   const user = db.prepare("SELECT enabled FROM users WHERE id = ?").get(userId) as { enabled: number } | undefined;
-  const { sql, params } = buildWhereClause({ allowSelectedDisabledOnly: !user?.enabled, userId });
-  const whereClause = `${sql} AND w.type = ?`;
-  const whereParams = [...params, item.type];
-  if (!db.prepare(`SELECT 1 FROM watchlist_cache w JOIN users f ON f.id = w.user_id
-    WHERE ${whereClause} AND w.matched_rating_key IS NOT NULL LIMIT 1`).get(...whereParams)) return false;
-
-  const rows = loadWatchlistItemSummaries(db, whereClause, whereParams);
-  return buildMergedWatchlistGroups(rows).some((group) => group.plexAvailable && group.memberItemIds.has(item.plexItemId));
+  const scope = `${user?.enabled ? "enabled" : userId}:${item.type}`;
+  let available = availability.get(scope);
+  if (!available) {
+    const { sql, params } = buildWhereClause({ allowSelectedDisabledOnly: !user?.enabled, userId });
+    const rows = loadWatchlistItemSummaries(db, `${sql} AND w.type = ?`, [...params, item.type]);
+    available = new Set(buildMergedWatchlistGroups(rows).filter((group) => group.plexAvailable)
+      .flatMap((group) => Array.from(group.memberItemIds)));
+    availability.set(scope, available);
+  }
+  return available.has(item.plexItemId);
 }
 
 export function hasConflictingWatchlistIdentity(db: Database.Database, item: WatchlistItem): boolean {

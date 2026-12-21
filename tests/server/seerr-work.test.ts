@@ -2183,6 +2183,10 @@ test("an available equivalent Plex alias prevents importing or requesting for an
     db.upsertWatchlistItem(other.id, { ...otherTitle, addedAt: "2026-12-21T00:00:00.000Z" });
     assert.equal(db.hasAvailableWatchlistAlias(user.id, item), true);
     assert.equal(db.hasAvailableWatchlistAlias(other.id, otherTitle), false);
+    db.clearMatchedRatingKeyByValue("456");
+    assert.equal(db.hasAvailableWatchlistAlias(user.id, item), false);
+    db.upsertWatchlistItem(user.id, { ...item, plexItemId: "available-alias", guids: ["imdb://tt123"], matchedRatingKey: "456" });
+    assert.equal(db.hasAvailableWatchlistAlias(user.id, item), true);
   } finally {
     cleanup();
   }

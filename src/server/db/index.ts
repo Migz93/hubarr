@@ -40,6 +40,8 @@ import type { Logger } from "../logger.js";
 export class HubarrDatabase {
   private readonly db: Database.Database;
   private readonly sessionSecret: string;
+  private readonly availableWatchlistAliases = new Map<string, Set<string>>();
+  private watchlistDataVersion = 0;
   private readonly logger?: Logger;
 
   constructor(config: RuntimeConfig, logger?: Logger) {
@@ -170,6 +172,7 @@ export class HubarrDatabase {
       avatarUrl: string | null;
     }>
   ): UserRecord[] {
+    this.availableWatchlistAliases.clear();
     return usersRepo.upsertUsers(this.db, users);
   }
 
@@ -179,6 +182,7 @@ export class HubarrDatabase {
     displayName: string;
     avatarUrl: string | null;
   }): void {
+    this.availableWatchlistAliases.clear();
     usersRepo.upsertSelfUser(this.db, account);
   }
 
@@ -218,10 +222,12 @@ export class HubarrDatabase {
       >
     >
   ): UserRecord {
+    this.availableWatchlistAliases.clear();
     return usersRepo.updateUser(this.db, id, patch);
   }
 
   bulkUpdateUsers(ids: number[], enabled: boolean): number[] {
+    this.availableWatchlistAliases.clear();
     return usersRepo.bulkUpdateUsers(this.db, ids, enabled);
   }
 
@@ -250,18 +256,22 @@ export class HubarrDatabase {
   }
 
   upsertWatchlistItem(userId: number, item: WatchlistItem): void {
+    this.availableWatchlistAliases.clear();
     watchlistRepo.upsertWatchlistItem(this.db, userId, item);
   }
 
   clearMatchedRatingKey(userId: number, plexItemId: string): void {
+    this.availableWatchlistAliases.clear();
     watchlistRepo.clearMatchedRatingKey(this.db, userId, plexItemId);
   }
 
   clearMatchedRatingKeyByValue(ratingKey: string): void {
+    this.availableWatchlistAliases.clear();
     watchlistRepo.clearMatchedRatingKeyByValue(this.db, ratingKey);
   }
 
   deleteWatchlistItem(userId: number, plexItemId: string): number {
+    this.availableWatchlistAliases.clear();
     return watchlistRepo.deleteWatchlistItem(this.db, userId, plexItemId);
   }
 
@@ -274,6 +284,7 @@ export class HubarrDatabase {
   }
 
   replaceWatchlistItems(userId: number, items: WatchlistItem[]): void {
+    this.availableWatchlistAliases.clear();
     watchlistRepo.replaceWatchlistItems(this.db, userId, items);
   }
 
@@ -282,7 +293,13 @@ export class HubarrDatabase {
   }
 
   hasAvailableWatchlistAlias(userId: number, item: WatchlistItem): boolean {
-    return watchlistRepo.hasAvailableWatchlistAlias(this.db, userId, item);
+    // External SQLite commits also invalidate the derived availability index.
+    const version = this.db.pragma("data_version", { simple: true }) as number;
+    if (this.watchlistDataVersion !== version) {
+      this.availableWatchlistAliases.clear();
+      this.watchlistDataVersion = version;
+    }
+    return watchlistRepo.hasAvailableWatchlistAlias(this.db, userId, item, this.availableWatchlistAliases);
   }
 
   hasConflictingWatchlistIdentity(item: WatchlistItem): boolean {
@@ -335,6 +352,7 @@ export class HubarrDatabase {
   }
 
   deleteWatchlistItemsForUsers(userIds: number[]): number {
+    this.availableWatchlistAliases.clear();
     return watchlistRepo.deleteWatchlistItemsForUsers(this.db, userIds);
   }
 
