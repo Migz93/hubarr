@@ -89,6 +89,10 @@ type SeerrRequestProcessingOptions = {
   manualRequest: boolean;
 };
 
+type SeerrMappingResolution =
+  | { existing: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>> }
+  | { mediaError: string };
+
 type SeerrRequestWorkItem = { user: UserRecord; items: WatchlistItem[] };
 
 function buildEpisodeKey(episode: Pick<PlexEpisodeRef | PlexDiscoverEpisodeRef, "seasonIndex" | "episodeIndex">): string {
@@ -3608,7 +3612,7 @@ export class HubarrServices {
     seerr: SeerrIntegration,
     plexRevision: string | null,
     manualRequest: boolean
-  ): Promise<ReturnType<SeerrIntegration["evaluateMediaInfo"]> | undefined> {
+  ): Promise<SeerrMappingResolution | undefined> {
     const settingsRevision = this.db.getSeerrSettingsRevision();
     const canResolve = () => {
       const link = this.db.getSeerrUserLink(friend.id);
@@ -3656,10 +3660,16 @@ export class HubarrServices {
         // identity lookup was pending. Recheck Seerr immediately before import.
         const tmdbId = extractTmdbId(item.guids ?? []);
         if (!tmdbId) return;
-        const mediaInfo = item.type === "movie" ? await seerr.getMovieStatus(tmdbId) : await seerr.getTvStatus(tmdbId);
+        let mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>>;
+        try {
+          mediaInfo = item.type === "movie" ? await seerr.getMovieStatus(tmdbId) : await seerr.getTvStatus(tmdbId);
+        } catch (err) {
+          if (!canResolve()) return;
+          return { mediaError: err instanceof Error ? err.message : String(err) };
+        }
         if (!canResolve()) return;
         const existing = seerr.evaluateMediaInfo(mediaInfo, 0);
-        if (existing) return existing;
+        if (existing) return { existing };
         // A preference edit during the status lookup must also prevent import.
         const latestSettings = this.db.getSeerrSettings();
         if (!latestSettings.autoImportPlexUsers ||
@@ -3793,6 +3803,37 @@ export class HubarrServices {
       }, friend.id);
     };
 
+    const recordMediaLookupFailure = (item: WatchlistItem, tmdbId: number, error: string) => {
+      this.logger.error("Seerr media status lookup failed", {
+        userId: friend.id,
+        displayName: friend.displayName,
+        plexItemId: item.plexItemId,
+        title: item.title,
+        type: item.type,
+        tmdbId,
+        error
+      });
+      this.db.upsertSeerrRequestState({
+        userId: friend.id,
+        plexItemId: item.plexItemId,
+        tmdbId,
+        outcome: "failed",
+        lastError: error,
+        effectiveSeerrUserId: requesterSeerrUserId,
+        executionSeerrUserId
+      });
+      this.db.addSyncRunItem(runId, "seerr.request.failed", "error", {
+        userId: friend.id,
+        displayName: friend.displayName,
+        plexItemId: item.plexItemId,
+        title: item.title,
+        type: item.type,
+        tmdbId,
+        outcome: "failed",
+        error
+      }, friend.id);
+    };
+
     for (const item of missingItems) {
       if (!connectionIsCurrent()) return;
       const tmdbId = extractTmdbId(item.guids ?? []);
@@ -3834,35 +3875,7 @@ export class HubarrServices {
       } catch (err) {
         if (!connectionIsCurrent()) return;
         if (!this.getCurrentSeerrItem(friend.id, item)) continue;
-        const error = err instanceof Error ? err.message : String(err);
-        this.logger.error("Seerr media status lookup failed", {
-          userId: friend.id,
-          displayName: friend.displayName,
-          plexItemId: item.plexItemId,
-          title: item.title,
-          type: item.type,
-          tmdbId,
-          error
-        });
-        this.db.upsertSeerrRequestState({
-          userId: friend.id,
-          plexItemId: item.plexItemId,
-          tmdbId,
-          outcome: "failed",
-          lastError: error,
-          effectiveSeerrUserId: requesterSeerrUserId,
-          executionSeerrUserId
-        });
-        this.db.addSyncRunItem(runId, "seerr.request.failed", "error", {
-          userId: friend.id,
-          displayName: friend.displayName,
-          plexItemId: item.plexItemId,
-          title: item.title,
-          type: item.type,
-          tmdbId,
-          outcome: "failed",
-          error
-        }, friend.id);
+        recordMediaLookupFailure(item, tmdbId, err instanceof Error ? err.message : String(err));
         continue;
       }
 
@@ -3889,10 +3902,15 @@ export class HubarrServices {
         if (!mappingAttempted) {
           mappingAttempted = true;
           try {
-            const existing = await this.resolveSeerrMappingForRequest(friend, item, runId, seerr, plexRevision, options.manualRequest);
-            if (existing) {
+            const resolution = await this.resolveSeerrMappingForRequest(friend, item, runId, seerr, plexRevision, options.manualRequest);
+            if (resolution) {
               if (!connectionIsCurrent()) return;
-              if (this.getCurrentSeerrItem(friend.id, item)) recordExisting(item, tmdbId, existing);
+              if (this.getCurrentSeerrItem(friend.id, item)) {
+                if ("existing" in resolution) recordExisting(item, tmdbId, resolution.existing);
+                else recordMediaLookupFailure(item, tmdbId, resolution.mediaError);
+              }
+              // A title-specific status failure or existing request does not
+              // prevent resolving the user's account for the next title.
               mappingAttempted = false;
               continue;
             }

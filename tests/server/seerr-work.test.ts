@@ -1216,3 +1216,50 @@ test("Seerr is rechecked before importing an account for a title requested durin
     cleanup();
   }
 });
+
+test("a failed pre-import status lookup does not block later titles for the same user", async (t) => {
+  const { db, cleanup } = createTestDatabase();
+  const { logger } = createCapturingLogger();
+  const service = new HubarrServices(db, logger, {} as ImageCacheService);
+  let imported = false;
+  let firstLookups = 0;
+  t.mock.method(SeerrIntegration.prototype, "getUsers", async () => imported ? [
+    { id: 501, plexId: 11, plexUsername: "alice", username: null, displayName: null, email: "" }
+  ] : []);
+  t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (tmdbId: number) => {
+    if (tmdbId === 1 && ++firstLookups === 2) throw new Error("Temporary status failure");
+    return null;
+  });
+  t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => "11");
+  const importUser = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => { imported = true; });
+  const requests: number[] = [];
+  t.mock.method(SeerrIntegration.prototype, "createRequest", async (tmdbId: number) => {
+    requests.push(tmdbId);
+    return { id: 42 };
+  });
+  try {
+    db.savePlexSettings({
+      serverUrl: "http://plex.test", token: "fixture-token", machineIdentifier: "fixture-server",
+      movieLibraryId: "movies", showLibraryId: "shows"
+    });
+    db.saveSeerrSettings({
+      enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
+      autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: false,
+      useServiceAccount: false, serviceAccountSeerrUserId: null
+    });
+    db.upsertUsers([{ plexUserId: "community-uuid", username: "alice", displayName: "Alice", avatarUrl: null }]);
+    const [user] = db.listUsers();
+    db.updateUser(user.id, { enabled: true });
+    const items = [missingItem("movie-1", "First"), missingItem("movie-2", "Second")];
+    db.replaceWatchlistItems(user.id, items);
+
+    await service.runSeerrRequestSync({ mode: "items", userId: user.id, items, triggeredBy: "rss" });
+    assert.equal(importUser.mock.callCount(), 1);
+    assert.deepEqual(requests, [2]);
+    assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "failed");
+    assert.match(db.getSeerrRequestState(user.id, "movie-1")?.lastError ?? "", /Temporary status failure/);
+    assert.equal(db.getSeerrRequestState(user.id, "movie-2")?.outcome, "created");
+  } finally {
+    cleanup();
+  }
+});
