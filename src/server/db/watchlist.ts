@@ -297,7 +297,6 @@ function reconcileWatchlistIdentity(
   const lastKnownTmdbId = !changed && ids.length === 0 ? previousId : undefined;
   if (changed) {
     db.prepare("DELETE FROM seerr_request_state WHERE user_id = ? AND plex_item_id = ?").run(userId, item.plexItemId);
-    // Replace obsolete aliases in the caller's transaction.
     db.prepare(`
       DELETE FROM media_item_identifiers
       WHERE media_item_id = (SELECT id FROM media_items WHERE canonical_plex_item_id = ?)
@@ -383,7 +382,6 @@ function rowToWatchlistItem({ rawPayload, ...row }: WatchlistItem & { rawPayload
     const parsed = JSON.parse(rawPayload) as Partial<WatchlistItem>;
     return {
       ...row,
-      // guids and releaseDate are stored only in raw_payload.
       guids: Array.isArray(parsed.guids) ? parsed.guids : undefined,
       discoverKey: row.discoverKey,
       releaseDate: typeof parsed.releaseDate === "string" ? parsed.releaseDate : null

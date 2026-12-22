@@ -158,7 +158,6 @@ export function deleteSeerrUserLink(db: Database.Database, userId: number): void
 
 const SEERR_PRESENT_OUTCOMES = ["created", "already_requested", "already_available", "added_directly"];
 
-// Remove observations that unlinked owners can no longer refresh.
 export function clearUnlinkedTerminalObservationsForUser(db: Database.Database, userId: number): void {
   db.prepare(`
     DELETE FROM seerr_request_state
@@ -231,7 +230,6 @@ function rowToRequestState(row: SeerrRequestStateRow): SeerrRequestState {
   };
 }
 
-// Resolve type from the canonical ID, cached rows, then aliases.
 function seerrMediaTypeSql(plexItemIdSql: string): string {
   return `COALESCE(
     (SELECT media_type FROM media_items WHERE canonical_plex_item_id = lower(${plexItemIdSql})),
@@ -253,7 +251,6 @@ const currentObservationSql = `(
   )
 )`;
 
-// Known TMDB identity overrides shared aliases.
 function knownTmdbIdSql(plexItemIdSql: string): string {
   return `(
     SELECT CASE COUNT(DISTINCT tmdb_id)
@@ -274,13 +271,13 @@ function knownTmdbIdSql(plexItemIdSql: string): string {
   )`;
 }
 
-function compatibleSeerrTmdbIds(targetIdSql: string, stateIdSql: string, stateTmdbSql: string): string {
+function compatibleSeerrTmdbIds(targetIdSql: string, stateIdSql: string, stateTmdbSql: string, targetTmdbSql = knownTmdbIdSql(targetIdSql)): string {
   // -1 marks conflicting owner metadata.
   return `(
     SELECT CASE WHEN target_tmdb = -1 OR state_tmdb = -1 THEN 0
       ELSE COALESCE(target_tmdb = state_tmdb, 1) END
     FROM (
-      SELECT ${knownTmdbIdSql(targetIdSql)} AS target_tmdb,
+      SELECT ${targetTmdbSql} AS target_tmdb,
         COALESCE(${stateTmdbSql}, ${knownTmdbIdSql(stateIdSql)}) AS state_tmdb
     )
   )`;
@@ -485,8 +482,10 @@ export function listSeerrRequestedPlexItemIds(
   const valuesSql = normalizedPlexItemIds.map(() => "(?)").join(", ");
   const outcomeSql = SEERR_PRESENT_OUTCOMES.map(() => "?").join(", ");
   const rows = db.prepare(`
-    WITH input_items(plex_item_id) AS (
+    WITH input_ids(plex_item_id) AS (
       VALUES ${valuesSql}
+    ), input_items AS MATERIALIZED (
+      SELECT i.plex_item_id, ${knownTmdbIdSql("i.plex_item_id")} AS tmdb_id FROM input_ids i
     ),
     target_media AS (
       SELECT ii.plex_item_id, mi.id AS media_item_id
@@ -516,7 +515,7 @@ export function listSeerrRequestedPlexItemIds(
         AND ${compatibleSeerrMediaTypes("ii.plex_item_id", "s.plex_item_id")}
         AND (
           lower(s.plex_item_id) = ii.plex_item_id
-          OR s.tmdb_id = ${knownTmdbIdSql("ii.plex_item_id")}
+          OR s.tmdb_id = ii.tmdb_id
           OR lower(s.plex_item_id) IN (
             SELECT ti.identifier_value
             FROM target_identifiers ti
@@ -529,7 +528,7 @@ export function listSeerrRequestedPlexItemIds(
               AND ti.identifier_value = 'tmdb://' || s.tmdb_id
           )
         )
-        AND ${compatibleSeerrTmdbIds("ii.plex_item_id", "s.plex_item_id", "s.tmdb_id")}
+        AND ${compatibleSeerrTmdbIds("ii.plex_item_id", "s.plex_item_id", "s.tmdb_id", "ii.tmdb_id")}
     )
   `).all(...normalizedPlexItemIds, ...SEERR_PRESENT_OUTCOMES) as Array<{ plexItemId: string }>;
 

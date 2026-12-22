@@ -324,7 +324,6 @@ const defaultSeerrSettings: SeerrStoredSettings = {
   apiKey: "",
   autoRequestEnabled: false,
   autoImportPlexUsers: false,
-  // Reconcile legacy links before trusting cached mappings.
   mappingRefreshRequired: true,
   useServiceAccount: false,
   serviceAccountSeerrUserId: null
@@ -373,7 +372,6 @@ export function updateSeerrSettings(db: Database.Database, patch: Partial<SeerrS
   const next = { ...readStoredSeerrSettings(db), ...patch };
   if (patch.mappingRefreshRequired === false) next.mappingPolicyVersion = SEERR_MAPPING_POLICY_VERSION;
   if (patch.mappingRefreshRequired) {
-    // Every connection change creates a new mapping generation.
     next.mappingRefreshId = crypto.randomUUID();
   }
   if (patch.apiKey !== undefined) {

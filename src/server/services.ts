@@ -3484,7 +3484,6 @@ export class HubarrServices {
       });
 
       for (const entry of work) {
-        // Stop queued work on connection changes.
         if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired ||
             this.db.getPlexSettingsRevision() !== plexRevision) break;
         await this.processSeerrRequestsForUser(entry.user, entry.items, runId, { requireAutoRequest, manualRequest }, connection);
@@ -3821,7 +3820,6 @@ export class HubarrServices {
           seerrRequestId,
           seerrMediaId: evaluation.seerrMediaId,
           tmdbId,
-          // Retain proof of a created request while it remains pending.
           outcome: confirmedRequest?.outcome === "created" && evaluation.outcome !== "already_available"
             ? "created" : evaluation.outcome,
           effectiveSeerrUserId: attributed ? confirmedRequest?.effectiveSeerrUserId ?? requesterSeerrUserId : null,
@@ -3859,7 +3857,6 @@ export class HubarrServices {
       const confirmed = previous?.tmdbId === tmdbId && previous.seerrRequestId != null &&
         previous.effectiveSeerrUserId != null &&
         ["created", "already_requested", "already_available"].includes(previous.outcome ?? "");
-      // Failed reads preserve confirmed request attribution.
       if (!confirmed) {
         this.db.upsertSeerrRequestState({
           userId: friend.id,
@@ -4064,7 +4061,6 @@ export class HubarrServices {
         if (response.outcome === "failed") throw new Error(response.error ?? "Seerr request failed.");
 
         let stateChanged = false;
-        // Corrected titles retain the result in History only.
         const attributed = response.seerrRequestId != null;
         const cacheObservation = attributed || (canSubmitForUser() && this.db.getSeerrUserLink(friend.id)?.autoRequestEnabled);
         if (cacheObservation && this.getCurrentSeerrItem(friend.id, item)) {
