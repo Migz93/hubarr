@@ -81,7 +81,7 @@ type SeerrRequestSyncScope =
   | { mode: "user"; userId: number; triggeredBy: "user" }
   | { mode: "items"; userId: number; items: WatchlistItem[]; triggeredBy: "rss" }
   | { mode: "item"; userId: number; plexItemId: string; mediaType: WatchlistItem["type"]; tmdbId: number;
-      triggeredBy: "manual"; settingsRevision: string | null; plexRevision: string | null }
+      triggeredBy: "manual"; settingsRevision: string | null; plexRevision: string | null; manualSeerrUserId: number | null }
   | { mode: "mappings"; triggeredBy: "manual"; settingsRevision: string | null; plexRevision: string | null };
 
 type SeerrRequestProcessingOptions = {
@@ -3358,6 +3358,9 @@ export class HubarrServices {
       }
       if (item.matchedRatingKey) throw new Error("This item is already available in Plex. No request submitted.");
       const link = this.db.getSeerrUserLink(user.id);
+      if ((link?.manualSeerrUserId ?? null) !== scope.manualSeerrUserId) {
+        throw new Error("Seerr mapping changed before the queued manual request. Retry the request.");
+      }
       if (!link?.effectiveSeerrUserId && link?.manualSeerrUserId != null) return [];
       return [{ user, items: [item] }];
     }
@@ -4207,7 +4210,7 @@ export class HubarrServices {
       }
       const runId = await this.enqueueSeerrRequestSync({
         mode: "item", userId, plexItemId, mediaType: item.type, tmdbId, triggeredBy: "manual",
-        settingsRevision: revision, plexRevision
+        settingsRevision: revision, plexRevision, manualSeerrUserId: link?.manualSeerrUserId ?? null
       });
       if (!this.isSameRequestConnection(seerrSettings, plexRevision)) {
         throw new Error("Integration connection changed during the queued manual request. Check Seerr before retrying.");
