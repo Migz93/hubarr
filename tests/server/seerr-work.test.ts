@@ -623,7 +623,6 @@ test("queued import rechecks eligibility and reports attempt", async (t) => {
   await active;
   await correctedResult;
 
-  // Preserve selection during mapping refresh.
   db.upsertWatchlistItem(bob.id, manualTitle);
   started = Promise.withResolvers<void>();
   proceed = Promise.withResolvers<void>();
@@ -661,7 +660,6 @@ test("queued import rechecks eligibility and reports attempt", async (t) => {
   await active;
   await switchedResult;
 
-  // Mapping refresh remains bound to the selected connection.
   db.updateSeerrSettings({ mappingRefreshRequired: false });
   db.upsertSeerrUserLink({ userId: alice.id, manualSeerrUserId: 501 });
   started = Promise.withResolvers<void>();
@@ -970,7 +968,6 @@ test("manual-only requests retry account verification", async (t) => {
   const failed = await service.triggerManualSeerrRequest(user.id, "movie-1");
   assert.equal(failed.outcome, "failed");
   assert.match(failed.error ?? "", /No matching Seerr user found/);
-  // Failed state enables Retry.
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "failed");
   assert.deepEqual(requests, [501]);
 
@@ -1080,7 +1077,6 @@ test("completed requests avoid stale title cache", async (t) => {
     return { id: tmdbId + 40 };
   });
 
-  // Queued request, then direct manual request.
   assert.equal((await service.triggerManualSeerrRequest(user.id, first.plexItemId)).outcome, "created");
   assert.ok(db.getSyncRunWithItems(db.listSyncRuns(1)[0].id)?.items.some((entry) => entry.action === "seerr.request.created"));
   assert.equal(db.getSeerrRequestState(user.id, first.plexItemId), null);
@@ -1088,7 +1084,6 @@ test("completed requests avoid stale title cache", async (t) => {
   assert.equal(db.getSeerrRequestState(user.id, second.plexItemId), null);
   assert.equal(createRequest.mock.callCount(), 2);
 
-  // Corrected titles cannot inherit availability.
   const third = missingItem("movie-5", "Third title");
   db.upsertWatchlistItem(user.id, third);
   db.updateSeerrSettings({ autoRequestEnabled: true });
@@ -1467,7 +1462,7 @@ test("stale lookup preserves a newer manual request after opt-out", async (t) =>
   db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
   let lookups = 0;
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
-    if (++lookups === 1) {
+    if (++lookups === 2) {
       started.resolve();
       await finish.promise;
     }
@@ -1477,9 +1472,9 @@ test("stale lookup preserves a newer manual request after opt-out", async (t) =>
   const syncing = service.runSeerrRequestSync();
   await started.promise;
   db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: false });
-  const manual = await service.triggerManualSeerrRequest(user.id, "movie-1");
-  assert.equal(manual.outcome, "created");
+  const manual = service.triggerManualSeerrRequest(user.id, "movie-1");
   finish.resolve();
+  assert.equal((await manual).outcome, "created");
   await syncing;
   assert.equal(created.mock.callCount(), 1);
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "created");

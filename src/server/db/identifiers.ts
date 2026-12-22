@@ -56,8 +56,7 @@ export function upsertMediaItemIdentifiers(
   const canonicalPlexItemId = normalizeIdentifierValue(item.plexItemId);
   if (!canonicalPlexItemId) return;
 
-  // Invalidate requests before changing a Plex ID's historical media type.
-  // Other owners may still have stale rows and update at different times.
+  // Changing media type invalidates earlier requests across owners.
   if (db.prepare("SELECT 1 FROM media_items WHERE canonical_plex_item_id = ? AND media_type <> ?").get(canonicalPlexItemId, item.type)) {
     db.prepare("DELETE FROM seerr_request_state WHERE lower(plex_item_id) = ?").run(canonicalPlexItemId);
   }

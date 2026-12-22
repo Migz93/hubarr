@@ -90,6 +90,8 @@ export class SeerrHttpError extends Error {
   }
 }
 
+class SeerrEligibilityError extends Error {}
+
 export class SeerrIntegration {
   private readonly baseUrl: string;
   private readonly headers: Record<string, string>;
@@ -456,20 +458,25 @@ export class SeerrIntegration {
     const lockKey = JSON.stringify([this.baseUrl, connectionId ?? "", mediaType, tmdbId, requesterSeerrUserId]);
     const existingLock = SeerrIntegration.requestLocks.get(lockKey);
     if (existingLock) {
-      this.logger.info("Seerr request deduplicated by in-flight lock", {
-        tmdbId,
-        mediaType,
-        requesterSeerrUserId
-      });
-      return existingLock;
+      try {
+        return await existingLock;
+      } catch (err) {
+        if (!(err instanceof SeerrEligibilityError)) throw err;
+        assertEligible?.();
+        return this.checkAndRequest(tmdbId, mediaType, requesterSeerrUserId, executionSeerrUserId, assertEligible, connectionId);
+      }
     }
 
+    const verifyEligibility = () => {
+      try { assertEligible?.(); }
+      catch (err) { throw new SeerrEligibilityError(err instanceof Error ? err.message : String(err)); }
+    };
     const pending = this.checkAndRequestLocked(
       tmdbId,
       mediaType,
       requesterSeerrUserId,
       executionSeerrUserId,
-      assertEligible
+      verifyEligibility
     ).finally(() => {
       SeerrIntegration.requestLocks.delete(lockKey);
     });

@@ -62,8 +62,7 @@ export function buildGuidMergePlan(
       if (left === right) continue;
       const leftTmdb = groupTmdbId.get(left) ?? null;
       const rightTmdb = groupTmdbId.get(right) ?? null;
-      // A shared non-TMDB identifier must not merge conflicting known
-      // titles, including through an intermediate item with no TMDB ID.
+      // Even transitive aliases cannot merge conflicting TMDB IDs.
       if (leftTmdb !== null && rightTmdb !== null && leftTmdb !== rightTmdb) continue;
       parents.set(right, left);
       groupTmdbId.set(left, leftTmdb ?? rightTmdb);

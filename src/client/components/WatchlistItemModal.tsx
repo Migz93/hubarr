@@ -407,9 +407,7 @@ export function WatchlistItemModal({
                         badgeOutcome = "__request__";
                       }
                     }
-                    // An unresolved automatic mapping can be retried manually,
-                    // even after automatic requests are disabled. Respect an
-                    // explicit no-user choice and suppress duplicate requests.
+                    // Allow manual retry unless explicitly opted out.
                     if (!hasGlobalTerminal && userState?.outcome === "skipped_unlinked_user" && userState.canResolveMapping) {
                       badgeOutcome = "__request__";
                     }

@@ -324,8 +324,7 @@ const defaultSeerrSettings: SeerrStoredSettings = {
   apiKey: "",
   autoRequestEnabled: false,
   autoImportPlexUsers: false,
-  // Legacy stored settings have never been reconciled with verified requester
-  // matching. Refresh once before trusting previously cached automatic links.
+  // Reconcile legacy links before trusting cached mappings.
   mappingRefreshRequired: true,
   useServiceAccount: false,
   serviceAccountSeerrUserId: null
@@ -347,8 +346,7 @@ export function getSeerrSettings(db: Database.Database): SeerrConfiguration {
 export function getSeerrSettingsRevision(db: Database.Database): string | null {
   const stored = getSetting<SeerrStoredSettings>(db, "seerr");
   if (!stored) return null;
-  // Clearing the internal mapping prerequisite is not an owner settings edit.
-  // Include defaulted fields so persisting legacy defaults is also transparent.
+  // Internal reconciliation and default persistence preserve the revision.
   return JSON.stringify(Object.entries({ ...defaultSeerrSettings, ...stored })
     .filter(([key]) => key !== "mappingRefreshRequired" && key !== "mappingPolicyVersion")
     .sort(([left], [right]) => left.localeCompare(right)));
@@ -375,8 +373,7 @@ export function updateSeerrSettings(db: Database.Database, patch: Partial<SeerrS
   const next = { ...readStoredSeerrSettings(db), ...patch };
   if (patch.mappingRefreshRequired === false) next.mappingPolicyVersion = SEERR_MAPPING_POLICY_VERSION;
   if (patch.mappingRefreshRequired) {
-    // An enable or connection change creates a new mapping generation even
-    // when the URL and credentials happen to be identical to an earlier setup.
+    // Every connection change creates a new mapping generation.
     next.mappingRefreshId = crypto.randomUUID();
   }
   if (patch.apiKey !== undefined) {

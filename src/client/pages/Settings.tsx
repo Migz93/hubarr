@@ -1111,8 +1111,7 @@ function SeerrTab({
     setSuccess(false);
     try {
       const patch: Record<string, unknown> = { connectionId: settings.seerr.connectionId };
-      // Submit only explicit changes so another tab cannot restore stale
-      // preferences or accidentally re-enable account imports.
+      // Send only explicit changes to avoid restoring stale preferences.
       for (const key of ["enabled", "baseUrl", "autoRequestEnabled", "autoImportPlexUsers", "useServiceAccount"] as const) {
         if (form[key] !== settings.seerr[key]) patch[key] = form[key];
       }
