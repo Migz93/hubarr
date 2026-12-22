@@ -93,6 +93,10 @@ type SeerrMappingResolution =
   | { existing: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>; mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>> }
   | { mediaError: string };
 
+class SeerrUserImportError extends Error {}
+
+type SeerrMappingFailure = { message: string; reason: "user_import_failed" | "user_mapping_failed" };
+
 type SeerrRequestWorkItem = { user: UserRecord; items: WatchlistItem[] };
 
 function buildEpisodeKey(episode: Pick<PlexEpisodeRef | PlexDiscoverEpisodeRef, "seasonIndex" | "episodeIndex">): string {
@@ -3692,7 +3696,11 @@ export class HubarrServices {
         if (!latestSettings.autoImportPlexUsers ||
             !(this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? latestSettings.autoRequestEnabled) ||
             !this.isCurrentMissingSeerrItem(friend.id, item, false)) return;
-        await seerr.importPlexUser(plexId);
+        try {
+          await seerr.importPlexUser(plexId);
+        } catch (err) {
+          throw new SeerrUserImportError(err instanceof Error ? err.message : String(err), { cause: err });
+        }
 
         existingUsers = await seerr.getUsers();
         if (!connectionCurrent()) return;
@@ -3777,7 +3785,7 @@ export class HubarrServices {
     let executionSeerrUserId = requesterSeerrUserId && seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
       ? seerrSettings.serviceAccountSeerrUserId
       : requesterSeerrUserId;
-    let mappingError: string | null = null;
+    let mappingError: SeerrMappingFailure | null = null;
     let mappingAttempted = false;
 
     const adoptNewRequester = () => {
@@ -3975,9 +3983,12 @@ export class HubarrServices {
               continue;
             }
           } catch (err) {
-            const action = seerrSettings.autoImportPlexUsers && autoRequest ? "import" : "mapping";
-            mappingError = `Seerr user ${action} failed: ${err instanceof Error ? err.message : String(err)}`;
-            this.logger.warn("Seerr user mapping failed", { userId: friend.id, error: mappingError });
+            const action = err instanceof SeerrUserImportError ? "import" : "mapping";
+            mappingError = {
+              message: `Seerr user ${action} failed: ${err instanceof Error ? err.message : String(err)}`,
+              reason: action === "import" ? "user_import_failed" : "user_mapping_failed"
+            };
+            this.logger.warn(`Seerr user ${action} failed`, { userId: friend.id, error: mappingError.message });
           }
         }
         if (!this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest)) {
@@ -3997,7 +4008,10 @@ export class HubarrServices {
         if (!currentLink?.effectiveSeerrUserId && !statusOwnerCurrent()) return;
 
         if (options.manualRequest && !currentLink?.effectiveSeerrUserId && !mappingError) {
-          mappingError = "No matching Seerr user found. Check the user's account or retry after they are added to Seerr.";
+          mappingError = {
+            message: "No matching Seerr user found. Check the user's account or retry after they are added to Seerr.",
+            reason: "user_mapping_failed"
+          };
         }
 
         if (mappingError) {
@@ -4006,7 +4020,7 @@ export class HubarrServices {
             plexItemId: item.plexItemId,
             tmdbId,
             outcome: "failed",
-            lastError: mappingError
+            lastError: mappingError.message
           });
           this.db.addSyncRunItem(runId, "seerr.request.failed", "error", {
             userId: friend.id,
@@ -4015,8 +4029,8 @@ export class HubarrServices {
             title: item.title,
             type: item.type,
             tmdbId,
-            reason: seerrSettings.autoImportPlexUsers && autoRequest ? "user_import_failed" : "user_mapping_failed",
-            error: mappingError
+            reason: mappingError.reason,
+            error: mappingError.message
           }, friend.id);
           continue;
         }

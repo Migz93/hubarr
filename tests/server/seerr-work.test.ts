@@ -406,9 +406,12 @@ test("targeted Seerr import respects account mappings and request preferences", 
   assert.equal(db.getSeerrRequestState(userId("alice"), "old-item"), null);
   assert.match(db.getSeerrRequestState(userId("alice"), "movie-90")?.lastError ?? "", /HTTP 500/);
   assert.match(db.getSeerrRequestState(userId("retry"), "movie-6")?.lastError ?? "", /Seerr user import failed.*HTTP 500/);
-  assert.match(db.getSeerrRequestState(userId("impostor"), "movie-9")?.lastError ?? "", /stored watchlist owner/);
+  assert.match(db.getSeerrRequestState(userId("impostor"), "movie-9")?.lastError ?? "", /Seerr user mapping failed.*stored watchlist owner/);
   const run = db.getSyncRunWithItems(db.listSyncRuns(1)[0].id);
-  assert.ok(run?.items.some((item) => item.action === "seerr.request.failed" && item.status === "error"));
+  assert.ok(run?.items.some((item) => item.action === "seerr.request.failed" && item.status === "error" &&
+    item.userId === userId("impostor") && (item.details as { reason?: string }).reason === "user_mapping_failed"));
+  assert.ok(run?.items.some((item) => item.action === "seerr.request.failed" && item.status === "error" &&
+    item.userId === userId("retry") && (item.details as { reason?: string }).reason === "user_import_failed"));
   assert.ok(run?.items.some((item) => item.action === "seerr.user.linked" && item.status === "success"));
   assert.deepEqual(requests.map(({ mediaId, requester, userId }) => ({ mediaId, requester, userId })).sort((a, b) => a.mediaId - b.mediaId), [
     { mediaId: 1, requester: "503", userId: undefined },

@@ -132,7 +132,8 @@ GraphQL, or user sync.
 
 ```text
 for each missing item:
-  ├── if eligible and import enabled → resolve missing mapping or import Plex account
+  ├── if eligible and unlinked → match an existing account by verified Plex ID
+  ├── if still unlinked + automatic requests and importing enabled → import the verified Plex account
   ├── if no effectiveSeerrUserId AND autoRequest enabled → record skipped_unlinked_user
   ├── if no TMDB ID AND autoRequest enabled → record skipped_missing_ids
   ├── fetch live Seerr mediaInfo (getMovieStatus / getTvStatus)

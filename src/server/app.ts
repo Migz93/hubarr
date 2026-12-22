@@ -1865,7 +1865,11 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       const id = Number(userId);
       if (!Number.isSafeInteger(id) || id <= 0 || typeof selectedId !== "string") continue;
       const item = db.getWatchlistItem(id, selectedId);
-      if (item) selectedItems.set(id, item);
+      if (!item) {
+        res.status(409).json({ error: "Watchlist media identity changed. Reload the watchlist and try again." });
+        return;
+      }
+      selectedItems.set(id, item);
     }
     const representative = Array.from(selectedItems.keys(), (id) => db.getWatchlistItem(id, plexItemId)).find(Boolean);
     const titles = [...selectedItems.values(), ...(representative ? [representative] : [])];
