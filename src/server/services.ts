@@ -3547,16 +3547,12 @@ export class HubarrServices {
     for (const user of users) {
       let plexId = this.db.getUserPlexNumericId(user.id);
       let match = SeerrIntegration.autoMatchUser(seerrUsers, plexId);
-      // Remember the independently verified Plex identity. Seerr's local user
-      // IDs can change, while the Plex account ID is stable across imports.
+      // Persist verified Plex IDs across Seerr account changes.
       if (hasPlexIds && !plexId) {
         try {
           plex ??= this.getPlexIntegration();
           const resolvedId = await plex.findSeerrPlexAccountId(user);
           if (!resolvedId) throw new Error("Could not resolve a Plex account ID with access to the configured server.");
-          if (plexId && resolvedId !== plexId) {
-            throw new Error("Current Plex username does not resolve to the verified account ID.");
-          }
           plexId = resolvedId;
           match = SeerrIntegration.autoMatchUser(seerrUsers, plexId);
         } catch (err) {
@@ -3575,14 +3571,12 @@ export class HubarrServices {
       const currentUser = this.db.getUser(user.id);
       if (!currentUser) continue;
       if (currentUser.username !== user.username) {
-        // Identity changed while the lookup was underway. Discard the stale
-        // automatic mapping so it cannot be used on a replacement connection.
+        // Discard a mapping whose username changed during lookup.
         this.db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: null });
         continue;
       }
       if (plexId) this.db.upsertUserIdentifierAlias(user.id, plexId);
-      // Only update auto-match; preserve manual and per-user request preferences,
-      // including edits made while revalidating a Plex account.
+      // Preserve current manual mappings and request preferences.
       const saved = this.db.upsertSeerrUserLink({
         userId: user.id,
         autoMatchedSeerrUserId: match?.id ?? null
@@ -3616,6 +3610,16 @@ export class HubarrServices {
     return Boolean(current && !current.matchedRatingKey && !this.db.hasAvailableWatchlistAlias(userId, current, manualRequest));
   }
 
+  private reconcileCachedSeerrMatches(users: SeerrUser[]): void {
+    // A Seerr ID can be reassigned. Reconcile cached matches before using this list.
+    for (const link of this.db.listSeerrUserLinks()) {
+      if (link.autoMatchedSeerrUserId && SeerrIntegration.autoMatchUser(users,
+        this.db.getUserPlexNumericId(link.userId))?.id !== link.autoMatchedSeerrUserId) {
+        this.db.upsertSeerrUserLink({ userId: link.userId, autoMatchedSeerrUserId: null });
+      }
+    }
+  }
+
   private async resolveSeerrMappingForRequest(
     friend: UserRecord,
     item: WatchlistItem,
@@ -3639,6 +3643,8 @@ export class HubarrServices {
 
     if (!canResolve()) return;
     let existingUsers = await seerr.getUsers();
+    if (!canResolve()) return;
+    this.reconcileCachedSeerrMatches(existingUsers);
     let plexId = this.db.getUserPlexNumericId(friend.id);
     let match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
     let imported = false;
@@ -3657,8 +3663,7 @@ export class HubarrServices {
         throw new Error("Current Plex username does not resolve to the verified account ID.");
       }
       plexId = resolvedId;
-      // Persist the verified Plex identity before the remote write. A timed-out
-      // import may have completed, so retries must still prefer the numeric ID.
+      // Persist the verified ID before the import so retries can match it.
       this.db.upsertUserIdentifierAlias(friend.id, plexId);
       match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
       if (!match) {
@@ -3670,8 +3675,7 @@ export class HubarrServices {
         if (!currentSettings.autoImportPlexUsers ||
             !(this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? currentSettings.autoRequestEnabled)) return;
 
-        // Another watchlist owner may have requested this title while the
-        // identity lookup was pending. Recheck Seerr immediately before import.
+        // Recheck requestability after the identity lookup.
         const tmdbId = extractTmdbId(item.guids ?? []);
         if (!tmdbId) return;
         let mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>>;
@@ -3690,9 +3694,10 @@ export class HubarrServices {
             !(this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? latestSettings.autoRequestEnabled)) return;
         await seerr.importPlexUser(plexId);
 
-        // Seerr can refresh or import an account without returning it in createdUsers.
-        // Fetch the current users and verify the exact Plex identity before linking.
+        // Verify the imported identity against the refreshed user list.
         existingUsers = await seerr.getUsers();
+        if (!canResolve()) return;
+        this.reconcileCachedSeerrMatches(existingUsers);
         match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
         imported = true;
       }
@@ -3703,13 +3708,6 @@ export class HubarrServices {
       throw new Error("Seerr did not return a verified Plex account. Check access or select a manual mapping.");
     }
 
-    // A Seerr ID can be reassigned. Reconcile cached matches before using this list.
-    for (const link of this.db.listSeerrUserLinks()) {
-      if (link.autoMatchedSeerrUserId && SeerrIntegration.autoMatchUser(existingUsers,
-        this.db.getUserPlexNumericId(link.userId))?.id !== link.autoMatchedSeerrUserId) {
-        this.db.upsertSeerrUserLink({ userId: link.userId, autoMatchedSeerrUserId: null });
-      }
-    }
     this.db.upsertSeerrUserLink({ userId: friend.id, autoMatchedSeerrUserId: match.id });
     this.db.deleteSkippedUnlinkedSeerrRequestStatesForUser(friend.id);
     this.db.addSyncRunItem(runId, "seerr.user.linked", "success", {

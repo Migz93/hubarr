@@ -1749,6 +1749,13 @@ test("newly linked owner retains correct attribution", async (t) => {
     return created ? { id: 2, status: 2, requests: [{ id: 91, requestedBy: { id: 501 } }] } : null;
   });
   t.mock.method(SeerrIntegration.prototype, "createRequest", async () => { created = true; return { id: 91 }; });
+  remoteUsers.push(seerrAccount(501, "other", 99));
+  db.updateSeerrSettings({ autoImportPlexUsers: false });
+  await service.runSeerrRequestSync();
+  assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId ?? null, null);
+  assert.equal(db.getSeerrUserLink(bob.id)?.effectiveSeerrUserId, null);
+  remoteUsers.length = 0;
+  db.updateSeerrSettings({ autoImportPlexUsers: true });
   await service.runSeerrRequestSync();
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 501);
   assert.equal(db.getSeerrUserLink(bob.id)?.effectiveSeerrUserId, null);
