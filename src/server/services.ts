@@ -3638,7 +3638,7 @@ export class HubarrServices {
     };
 
     if (!canResolve()) return;
-    const existingUsers = await seerr.getUsers();
+    let existingUsers = await seerr.getUsers();
     let plexId = this.db.getUserPlexNumericId(friend.id);
     let match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
     let imported = false;
@@ -3692,8 +3692,8 @@ export class HubarrServices {
 
         // Seerr can refresh or import an account without returning it in createdUsers.
         // Fetch the current users and verify the exact Plex identity before linking.
-        const users = await seerr.getUsers();
-        match = SeerrIntegration.autoMatchUser(users, plexId);
+        existingUsers = await seerr.getUsers();
+        match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
         imported = true;
       }
     }
@@ -3703,6 +3703,13 @@ export class HubarrServices {
       throw new Error("Seerr did not return a verified Plex account. Check access or select a manual mapping.");
     }
 
+    // A Seerr ID can be reassigned. Reconcile cached matches before using this list.
+    for (const link of this.db.listSeerrUserLinks()) {
+      if (link.autoMatchedSeerrUserId && SeerrIntegration.autoMatchUser(existingUsers,
+        this.db.getUserPlexNumericId(link.userId))?.id !== link.autoMatchedSeerrUserId) {
+        this.db.upsertSeerrUserLink({ userId: link.userId, autoMatchedSeerrUserId: null });
+      }
+    }
     this.db.upsertSeerrUserLink({ userId: friend.id, autoMatchedSeerrUserId: match.id });
     this.db.deleteSkippedUnlinkedSeerrRequestStatesForUser(friend.id);
     this.db.addSyncRunItem(runId, "seerr.user.linked", "success", {
