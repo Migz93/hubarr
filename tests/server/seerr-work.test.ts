@@ -1512,6 +1512,21 @@ test("stale mapping failures preserve newer manual requests", async (t) => {
     assert.equal(created.mock.callCount(), 1);
     assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "created");
     assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, 42);
+    const postStarted = Promise.withResolvers<void>();
+    const postFinish = Promise.withResolvers<void>();
+    t.after(() => postFinish.resolve());
+    db.upsertWatchlistItem(user.id, missingItem("movie-2", "Another title"));
+    created.mock.mockImplementation(async (_id, _type, requester) => {
+      if (requester === 501) { postStarted.resolve(); await postFinish.promise; throw new Error("Previous POST failed"); }
+      return { id: 43 };
+    });
+    const old = service.triggerManualSeerrRequest(user.id, "movie-2");
+    await postStarted.promise;
+    db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 502 });
+    assert.equal((await service.triggerManualSeerrRequest(user.id, "movie-2")).outcome, "created");
+    postFinish.resolve();
+    assert.equal((await old).outcome, "failed");
+    assert.equal(db.getSeerrRequestState(user.id, "movie-2")?.seerrRequestId, 43);
   } finally {
     finish.resolve();
     cleanup();

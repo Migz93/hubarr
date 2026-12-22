@@ -4245,11 +4245,16 @@ export class HubarrServices {
     if (!this.isSameRequestConnection(seerrSettings, plexRevision)) {
       throw new Error("Integration connection changed during the request. Check Seerr before retrying.");
     }
-    const confirmedRequest = this.confirmedSeerrRequest(this.db.getSeerrRequestState(userId, plexItemId), requesterSeerrUserId, tmdbId, result.observedRequests);
+    const currentState = this.db.getSeerrRequestState(userId, plexItemId);
+    const confirmedRequest = this.confirmedSeerrRequest(currentState, requesterSeerrUserId, tmdbId, result.observedRequests);
     const seerrRequestId = confirmedRequest?.seerrRequestId ?? result.seerrRequestId;
     const attributed = seerrRequestId != null;
     const cacheObservation = attributed || result.outcome === "failed" || Boolean(this.db.getSeerrUserLink(userId)?.autoRequestEnabled);
-    if (cacheObservation && this.getCurrentSeerrItem(userId, item)) {
+    const currentLink = this.db.getSeerrUserLink(userId);
+    const failureCurrent = currentLink?.effectiveSeerrUserId === requesterSeerrUserId &&
+      currentLink.manualSeerrUserId === link.manualSeerrUserId &&
+      (currentState ? beforeRequest?.updatedAt === currentState.updatedAt && !this.seerrRequestStateChanged(beforeRequest, currentState) : !beforeRequest);
+    if (cacheObservation && (result.outcome !== "failed" || failureCurrent) && this.getCurrentSeerrItem(userId, item)) {
       this.db.upsertSeerrRequestState({
         userId,
         plexItemId,
