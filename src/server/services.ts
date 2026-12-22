@@ -4056,7 +4056,7 @@ export class HubarrServices {
           },
           seerrSettings.mappingRefreshId
         );
-        // Retain accepted outcomes after preference or availability changes.
+        // Keep accepted outcomes.
         if (!this.isSameRequestConnection(seerrSettings, plexRevision)) return;
         if (response.outcome === "failed") throw new Error(response.error ?? "Seerr request failed.");
 
@@ -4169,7 +4169,11 @@ export class HubarrServices {
       if (revision !== this.db.getSeerrSettingsRevision() || !this.isSameRequestConnection(seerrSettings, plexRevision)) {
         throw new Error("Seerr connection changed during mapping verification.");
       }
+      const currentLink = this.db.getSeerrUserLink(userId);
       this.reconcileCachedSeerrMatches(users);
+      if (currentLink?.manualSeerrUserId !== link.manualSeerrUserId || currentLink?.effectiveSeerrUserId !== link.effectiveSeerrUserId) {
+        throw new Error("Seerr mapping changed during verification. Retry the request.");
+      }
       link = this.db.getSeerrUserLink(userId);
     }
     const canResolveMapping = link?.manualSeerrUserId == null;

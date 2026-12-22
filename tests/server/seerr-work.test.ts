@@ -650,7 +650,7 @@ test("queued import rechecks eligibility and reports attempt", async (t) => {
   await started.promise;
   const disabled = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
   const disabledResult = assert.rejects(disabled, /No Seerr request was attempted/);
-  db.upsertSeerrUserLink({ userId: bob.id, manualSeerrUserId: -1 });
+  linkManualAccount(db, bob.id, -1);
   proceed.resolve();
   await active;
   await disabledResult;
@@ -870,7 +870,11 @@ test("mapping reconciliation clears obsolete unlinked state", async (t) => {
   savePlexFixture(db);
   const lookup = mockPlexAccount(t);
   let accounts = [seerrAccount(501, "alice", 11)];
-  t.mock.method(SeerrIntegration.prototype, "getUsers", async () => accounts);
+  let remap = false;
+  t.mock.method(SeerrIntegration.prototype, "getUsers", async () => {
+    if (remap) linkManualAccount(db, user.id, 502);
+    return accounts;
+  });
   mockMissingMovie(t);
   lookup.mock.mockImplementation(async () => { throw new Error("Plex username reassigned"); });
   saveSeerrFixture(db, { autoRequestEnabled: false, autoImportPlexUsers: false });
@@ -885,8 +889,12 @@ test("mapping reconciliation clears obsolete unlinked state", async (t) => {
   await service.runSeerrRequestSync({ mode: "all", triggeredBy: "settings", settingsRevision: db.getSeerrSettingsRevision() });
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 501);
   assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
-  accounts = [seerrAccount(501, "bob", 12)];
   const requested = mockCreatedRequest(t, 90);
+  remap = true;
+  await assert.rejects(service.triggerManualSeerrRequest(user.id, "movie-1"), /mapping changed/);
+  remap = false;
+  db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: null });
+  accounts = [seerrAccount(501, "bob", 12)];
   assert.equal((await service.triggerManualSeerrRequest(user.id, "movie-1")).outcome, "failed");
   db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
   db.updateSeerrSettings({ autoRequestEnabled: true });
@@ -1132,7 +1140,7 @@ test("recheck Seerr before importing after identity lookup", async (t) => {
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "already_requested");
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.seerrRequestId, null);
   assert.equal(imported.mock.callCount(), 0);
-  db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1 });
+  linkManualAccount(db, user.id, -1);
   assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
   db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: null });
   await service.runSeerrRequestSync();
@@ -1423,7 +1431,7 @@ test("in-flight title lookup respects an unlinked user's opt-out", async (t) => 
   });
   const syncing = service.runSeerrRequestSync();
   await started.promise;
-  db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1 });
+  linkManualAccount(db, user.id, -1);
   finish.resolve();
   await syncing;
   assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
@@ -1450,7 +1458,7 @@ test("post-link opt-out prevents stale state", async (t) => {
   const syncing = service.runSeerrRequestSync();
   await started.promise;
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 501);
-  db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1 });
+  linkManualAccount(db, user.id, -1);
   finish.resolve();
   await syncing;
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "created");
@@ -1798,7 +1806,7 @@ test("opting out before queued user work preserves previous confirmed requests",
   db.upsertSeerrRequestState({ userId: bob.id, plexItemId: "movie-2", outcome: "created", tmdbId: 2, seerrRequestId: 42, effectiveSeerrUserId: 502 });
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (id: number) => {
     assert.equal(id, 1);
-    db.upsertSeerrUserLink({ userId: bob.id, manualSeerrUserId: -1 });
+    linkManualAccount(db, bob.id, -1);
     return { id: 1, status: 5 };
   });
   await service.runSeerrRequestSync();
@@ -1843,7 +1851,7 @@ test("newly linked owner retains correct attribution", async (t) => {
   assert.equal(observation?.seerrRequestId, null);
   assert.equal(observation?.effectiveSeerrUserId, null);
   assert.equal(db.getSeerrRequestState(user.id, "movie-2")?.seerrRequestId, 91);
-  db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1 });
+  linkManualAccount(db, user.id, -1);
   assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
   assert.equal(db.getSeerrRequestState(user.id, "movie-2")?.seerrRequestId, 91);
 });

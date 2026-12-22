@@ -12,8 +12,7 @@ When Seerr integration is enabled, Hubarr can turn missing watchlist items into
 Seerr requests automatically after each sync, and also accept manual one-off
 requests from the Watchlists UI.
 
-Requests are attributed to the watchlist owner via Seerr's request user context,
-so Seerr shows the correct "Requested By" user. An
+Seerr shows the watchlist owner as "Requested By". An
 optional Hubarr service account can be used to execute requests so that
 "Modified By" shows as Hubarr rather than the admin API key holder.
 
@@ -86,13 +85,11 @@ instead of waiting for the next Seerr request sync to refresh the cached state.
 
 ### Automatic Plex user import
 
-Enable **Automatically Import Plex Users** in Settings → Seerr. An unmapped
-owner with automatic requests enabled and a requestable title is imported via
-`POST /api/v1/user/import-from-plex` using just their verified ID. Hubarr verifies
-the imported account. Manual mappings and opt-outs take precedence. Failures
-appear in Seerr Request Sync history and retries check existing accounts.
-Regression coverage is in `tests/server/seerr-work.test.ts` and
-`tests/server/integration-connections.test.ts`.
+Enable **Automatically Import Plex Users** in Settings → Seerr. Eligible
+missing titles trigger import of just the verified user ID via
+`POST /api/v1/user/import-from-plex`. Hubarr verifies the imported account.
+Manual mappings and opt-outs take precedence; failures appear in sync history.
+Tests: `seerr-work.test.ts`, `integration-connections.test.ts`.
 
 ### Per-user auto-request
 
@@ -144,8 +141,6 @@ for each missing item:
   ├── if requestable → deleteSeerrRequestState (clear stale cache)
   └── if requestable + autoRequest enabled → createRequest → upsertSeerrRequestState (created / failed)
 ```
-
-Request sync refreshes cached Seerr state for eligible users as it processes missing items.
 
 ### Manual (UI-triggered)
 
