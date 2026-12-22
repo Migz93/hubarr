@@ -3952,6 +3952,11 @@ export class HubarrServices {
       const evaluation = seerr.evaluateMediaInfo(mediaInfo, requesterSeerrUserId ?? 0);
 
       if (evaluation) {
+        if (evaluation.outcome === "already_requested" && mediaInfo?.requests?.length) {
+          this.db.clearStaleTerminalObservations(earlierObservations.filter((state) => state.seerrRequestId != null &&
+            !mediaInfo.requests?.some((request) => request.id === state.seerrRequestId &&
+              (request.requestedBy?.id == null || request.requestedBy.id === state.effectiveSeerrUserId))));
+        }
         recordExisting(item, tmdbId, evaluation, mediaInfo);
         continue;
       }

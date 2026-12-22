@@ -1637,7 +1637,7 @@ test("grouped request uses selected owner identity", async (t) => {
     { id: 500, plexUsername: null, plexId: null, username: "bob", displayName: null, email: "" }
   ];
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => remoteUsers);
-  mockMissingMovie(t);
+  const status = t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => null);
   t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => "12");
   const imports: string[] = [];
   const requests: Array<{ id: number; requester: number }> = [];
@@ -1661,6 +1661,10 @@ test("grouped request uses selected owner identity", async (t) => {
   assert.deepEqual(imports, ["12"]);
   assert.deepEqual(requests, [{ id: 42, requester: 502 }]);
   assert.equal(db.getSeerrUserLink(alice.id)?.effectiveSeerrUserId, null);
+  db.upsertSeerrRequestState({ userId: alice.id, plexItemId: "movie-42", tmdbId: 42, outcome: "created", seerrRequestId: 99, effectiveSeerrUserId: 501 });
+  status.mock.mockImplementation(async () => ({ id: 42, status: 2, requests: [{ id: 90, requestedBy: { id: 502 } }] }));
+  await service.runSeerrRequestSync();
+  assert.equal(db.getSeerrRequestState(alice.id, "movie-42"), null);
 });
 
 test("removed owners cannot block other requests", (t) => {

@@ -391,11 +391,11 @@ cross-system media matching.
 | `GET` | `/api/settings` | Extended to include `seerr: SeerrSettingsView` (apiKey redacted) |
 | `PATCH` | `/api/settings/seerr` | Save Seerr settings; reconciles or deletes service account; kicks off auto-match sync |
 | `POST` | `/api/settings/seerr/test` | Test connectivity against provided or stored credentials |
-| `GET` | `/api/settings/seerr/users` | List Seerr users for the mapping UI dropdown. Use `?includeConnection=true` to include the connection ID. |
+| `GET` | `/api/settings/seerr/users` | List Seerr users for the mapping UI dropdown |
 | `GET` | `/api/users/:id/seerr` | Get the Seerr link record for a user |
 | `PATCH` | `/api/users/:id/seerr` | Update manual override and per-user autoRequestEnabled |
 | `GET` | `/api/watchlists?availability=requested` | Filter Watchlists to items with terminal positive Seerr state |
-| `GET` | `/api/watchlists/seerr-state?plexItemId=` | DB-only read of request states for an item (no live Seerr calls); resolves equivalent item IDs. Add `&includeEligibility=true` for the IDs of users whose mappings permit manual requests. |
+| `GET` | `/api/watchlists/seerr-state?plexItemId=` | DB-only read of request states for an item (no live Seerr calls); resolves equivalent item IDs |
 | `POST` | `/api/watchlists/request` | Manually trigger a Seerr request for a user+item |
 | `POST` | `/api/settings/jobs/seerr-request-sync/run` | Trigger the manual all-user Seerr Request Sync job |
 
