@@ -36,7 +36,7 @@ Settings live at `Settings → Seerr`.
 | Field | Description |
 |---|---|
 | Auto-Request | Global toggle — whether Hubarr submits requests during sync |
-| Automatically Import Plex Users | Optional, disabled by default. Imports eligible unlinked Plex watchlist owners when Seerr can accept a missing title request. |
+| Automatically Import Plex Users | Optional, off by default. Imports eligible Plex owners for requestable titles. |
 | Use Service Account | Create a dedicated Hubarr LOCAL user in Seerr to execute requests |
 
 Saving settings with **Use Service Account** enabled creates (or reconciles) the
@@ -56,15 +56,16 @@ Each Hubarr user can be linked to a Seerr user. The link is stored in
 | Status | Meaning |
 |---|---|
 | `auto` | Matched automatically by verified Plex ID |
-| `manual` | Manually overridden in the Users edit modal, including explicit No User Selected |
-| `manual_pending` | A previous manual mapping requires confirmation after a Seerr connection change |
+| `manual` | Manual account selection or explicit opt-out |
+| `manual_pending` | Confirm manual mapping after a connection change |
 | `unlinked` | No match found and no manual override |
 
 ### Automatic matching
 
 Automatic matching requires the same verified numeric Plex account ID in Hubarr
 and Seerr. Accounts without a numeric Plex ID require manual mapping. Hubarr
-refreshes legacy mappings and excludes the dedicated service account.
+refreshes legacy mappings, clears unverified cached observations on upgrade,
+and excludes the service account.
 
 ### Manual override
 
@@ -76,9 +77,8 @@ In the Users edit modal, when Seerr is enabled a **Seerr** tab appears with:
 The modal uses the normal **Save Changes** button to persist both user settings
 and Seerr mapping changes.
 
-Manual mappings override automatic matches. Changing Seerr credentials, server
-or enablement requires reconfirming manual user IDs. Explicit opt-outs, request
-preferences and history remain; cached request state is cleared.
+Connection changes require reconfirming manual user IDs and clear cached request
+state. Explicit opt-outs, preferences and history remain.
 
 When a saved mapping becomes linked, Hubarr clears stale
 `skipped_unlinked_user` request states for that Hubarr user. This lets the

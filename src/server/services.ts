@@ -3581,7 +3581,6 @@ export class HubarrServices {
         continue;
       }
       if (plexId) this.db.upsertUserIdentifierAlias(user.id, plexId);
-      // Preserve current manual mappings and request preferences.
       const saved = this.db.upsertSeerrUserLink({
         userId: user.id,
         autoMatchedSeerrUserId: match?.id ?? null
@@ -3698,7 +3697,6 @@ export class HubarrServices {
             !this.isCurrentMissingSeerrItem(friend.id, item, false)) return;
         await seerr.importPlexUser(plexId);
 
-        // Verify the imported identity against the refreshed user list.
         existingUsers = await seerr.getUsers();
         if (!connectionCurrent()) return;
         this.reconcileCachedSeerrMatches(existingUsers);
@@ -3775,7 +3773,6 @@ export class HubarrServices {
       return;
     }
 
-    // Respect opt-outs.
     if (!link?.effectiveSeerrUserId && !canResolveMapping) return;
 
     let requesterSeerrUserId = link?.effectiveSeerrUserId ?? null;
@@ -3950,7 +3947,6 @@ export class HubarrServices {
         continue;
       }
 
-      // Ignore status from replaced connections.
       adoptNewRequester();
       if (!connectionIsCurrent() || !statusOwnerCurrent()) return;
       if (!this.getCurrentSeerrItem(friend.id, item) || !statusStateUnchanged()) continue;
@@ -3967,7 +3963,6 @@ export class HubarrServices {
 
       if (!requestEnabled) continue;
 
-      // Resolve the mapping only when we have a title that can be requested.
       if (!this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest)) continue;
       if (!requesterSeerrUserId) {
         if (!connectionIsCurrent()) return;
@@ -3982,7 +3977,6 @@ export class HubarrServices {
                 if ("existing" in resolution) recordExisting(item, tmdbId, resolution.existing, resolution.mediaInfo);
                 else recordMediaLookupFailure(item, tmdbId, resolution.mediaError);
               }
-              // Continue resolving for later titles.
               mappingAttempted = false;
               continue;
             }

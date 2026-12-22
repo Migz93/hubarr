@@ -59,8 +59,13 @@ test("credential migration is atomic and a database-only restore retains credent
     assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'integration_credential_key'").get(), undefined);
     assert.deepEqual(settings.all(), before);
 
+    db.exec(`INSERT INTO users (id, plex_user_id, username, display_name, collection_name) VALUES (1, 'fixture', 'user', 'User', 'User');
+      INSERT INTO seerr_request_state (user_id, plex_item_id, outcome, seerr_request_id, effective_seerr_user_id, updated_at)
+      VALUES (1, 'old-observation', 'already_requested', 23, 501, datetime('now')),
+             (1, 'confirmed', 'created', 24, 501, datetime('now'))`);
     db.exec("DROP TRIGGER fail_rewrite");
     runMigrations(db);
+    assert.deepEqual(db.prepare("SELECT plex_item_id FROM seerr_request_state").pluck().all(), ["confirmed"]);
     assert.equal(db.pragma("user_version", { simple: true }), 4);
     const plan = db.prepare("EXPLAIN QUERY PLAN SELECT raw_payload FROM watchlist_cache WHERE lower(plex_item_id) = ?").all("movie-1");
     assert.match(JSON.stringify(plan), /idx_watchlist_cache_lower_plex_item_id/);
