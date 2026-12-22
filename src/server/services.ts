@@ -3478,8 +3478,7 @@ export class HubarrServices {
       });
 
       for (const entry of work) {
-        // The queued work and user IDs belong to the configuration at the
-        // start of this run; never carry them over to a replacement instance.
+        // Stop queued work on connection changes.
         if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired ||
             this.db.getPlexSettingsRevision() !== plexRevision) break;
         await this.processSeerrRequestsForUser(entry.user, entry.items, runId, { requireAutoRequest, manualRequest }, connection);
@@ -3732,10 +3731,6 @@ export class HubarrServices {
     options: SeerrRequestProcessingOptions,
     seerrSettings: SeerrStoredSettings
   ): Promise<void> {
-    const link = this.db.getSeerrUserLink(friend.id);
-    const autoRequest = link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled;
-    const requestEnabled = options.manualRequest || autoRequest;
-    const canResolveMapping = requestEnabled && link?.manualSeerrUserId == null;
     const settingsRevision = this.db.getSeerrSettingsRevision();
     const plexRevision = this.db.getPlexSettingsRevision();
     const connectionIsCurrent = () =>
@@ -3746,6 +3741,23 @@ export class HubarrServices {
       { baseUrl: seerrSettings.baseUrl, apiKey: seerrSettings.apiKey },
       this.logger
     );
+    let link = this.db.getSeerrUserLink(friend.id);
+    if (link?.effectiveSeerrUserId && link.manualSeerrUserId == null) {
+      try {
+        const users = await seerr.getUsers();
+        if (!connectionIsCurrent()) return;
+        this.reconcileCachedSeerrMatches(users);
+        link = this.db.getSeerrUserLink(friend.id);
+      } catch (err) {
+        this.db.addSyncRunItem(runId, "seerr.request.failed", "error", {
+          userId: friend.id, outcome: "failed", error: err instanceof Error ? err.message : String(err)
+        }, friend.id);
+        return;
+      }
+    }
+    const autoRequest = link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled;
+    const requestEnabled = options.manualRequest || autoRequest;
+    const canResolveMapping = requestEnabled && link?.manualSeerrUserId == null;
     if (!link && !canResolveMapping) return;
 
     if (options.requireAutoRequest && !autoRequest) {
@@ -3846,8 +3858,7 @@ export class HubarrServices {
       const confirmed = previous?.tmdbId === tmdbId && previous.seerrRequestId != null &&
         previous.effectiveSeerrUserId != null &&
         ["created", "already_requested", "already_available"].includes(previous.outcome ?? "");
-      // A failed read is not evidence that a confirmed remote request is gone.
-      // Keep its attribution available while recording the error in History.
+      // Failed reads preserve confirmed request attribution.
       if (!confirmed) {
         this.db.upsertSeerrRequestState({
           userId: friend.id,
@@ -3932,8 +3943,7 @@ export class HubarrServices {
         continue;
       }
 
-      // A status from the prior Seerr instance cannot establish current
-      // availability or request state, including for manual-only users.
+      // Ignore status from replaced connections.
       adoptNewRequester();
       if (!connectionIsCurrent() || !statusOwnerCurrent()) return;
       if (!this.getCurrentSeerrItem(friend.id, item) || !statusStateUnchanged()) continue;
@@ -3944,8 +3954,7 @@ export class HubarrServices {
         continue;
       }
 
-      // Item is requestable in Seerr — clear stale cached observations by
-      // unlinked owners as well as this user's prior state.
+      // Clear stale observations when the title is requestable.
       this.db.clearUnlinkedTerminalObservations(earlierObservations);
       this.db.deleteSeerrRequestState(friend.id, item.plexItemId);
 
@@ -3966,8 +3975,7 @@ export class HubarrServices {
                 if ("existing" in resolution) recordExisting(item, tmdbId, resolution.existing, resolution.mediaInfo);
                 else recordMediaLookupFailure(item, tmdbId, resolution.mediaError);
               }
-              // A title-specific status failure or existing request does not
-              // prevent resolving the user's account for the next title.
+              // Continue resolving for later titles.
               mappingAttempted = false;
               continue;
             }
@@ -3986,8 +3994,7 @@ export class HubarrServices {
         if ((!options.manualRequest && !(currentLink?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled)) ||
             (currentLink?.manualSeerrUserId != null && !currentLink.effectiveSeerrUserId)) return;
 
-        // A direct manual request can complete after the mapping lookup began.
-        // Do not replace its outcome with an earlier mapping error or skip.
+        // Preserve newer manual request outcomes.
         adoptNewRequester();
         if (this.db.getSeerrRequestState(friend.id, item.plexItemId)) {
           mappingAttempted = false;
@@ -3996,8 +4003,7 @@ export class HubarrServices {
         if (!currentLink?.effectiveSeerrUserId && !statusOwnerCurrent()) return;
 
         if (options.manualRequest && !currentLink?.effectiveSeerrUserId && !mappingError) {
-          // The modal displays Retry for failed attempts. A missing account
-          // may appear later even when this user never runs automatic requests.
+          // Failed manual requests remain retryable.
           mappingError = "No matching Seerr user found. Check the user's account or retry after they are added to Seerr.";
         }
 
@@ -4023,8 +4029,7 @@ export class HubarrServices {
         }
 
         if (!requesterSeerrUserId) {
-          // Existing matching remains available with automatic imports disabled,
-          // so unresolved accounts can be retried by future syncs.
+          // Existing accounts may be matched with imports disabled.
           this.db.upsertSeerrRequestState({
             userId: friend.id, plexItemId: item.plexItemId, tmdbId, outcome: "skipped_unlinked_user"
           });
@@ -4036,9 +4041,8 @@ export class HubarrServices {
         }
       }
 
-      // Settings and user mappings can change during any of the API reads above.
-      // The same request lock and conflict handling serve sync and manual writes;
-      // the lock owner rechecks eligibility immediately before any submission.
+      // Recheck settings and mappings.
+      // Shared request lock rechecks eligibility before submission.
       const canSubmitForUser = () => {
         const currentLink = this.db.getSeerrUserLink(friend.id);
         const currentUser = this.db.getUser(friend.id);
@@ -4061,15 +4065,12 @@ export class HubarrServices {
           },
           seerrSettings.mappingRefreshId
         );
-        // Once Seerr completes the submission, retain its outcome even if
-        // watchlist availability or owner preferences changed during the POST.
-        // Only a different connection invalidates the returned state.
+        // Retain accepted outcomes after preference or availability changes.
         if (!this.isSameRequestConnection(seerrSettings, plexRevision)) return;
         if (response.outcome === "failed") throw new Error(response.error ?? "Seerr request failed.");
 
         let stateChanged = false;
-        // The remote result still belongs in History, but a Plex metadata
-        // correction can have replaced the title behind this item identifier.
+        // Corrected titles retain the result in History only.
         const attributed = response.seerrRequestId != null;
         const cacheObservation = attributed || (canSubmitForUser() && this.db.getSeerrUserLink(friend.id)?.autoRequestEnabled);
         if (cacheObservation && this.getCurrentSeerrItem(friend.id, item)) {
@@ -4160,8 +4161,7 @@ export class HubarrServices {
     }
 
     if (seerrSettings.mappingRefreshRequired) {
-      // Reconcile a legacy or changed connection before any manual request.
-      // This queued scope only refreshes mappings, including when auto-request is off.
+      // Reconcile mappings before manual requests.
       await this.enqueueSeerrRequestSync({ mode: "mappings", triggeredBy: "manual", settingsRevision: revision, plexRevision });
       if (revision !== this.db.getSeerrSettingsRevision() || plexRevision !== this.db.getPlexSettingsRevision()) {
         throw new Error("Integration connection changed during the queued manual request. Retry using the current connection.");
@@ -4174,7 +4174,15 @@ export class HubarrServices {
         throw new Error("Watchlist media identity changed or the item is no longer missing. Retry using the current item.");
       }
     }
-    const link = this.db.getSeerrUserLink(userId);
+    let link = this.db.getSeerrUserLink(userId);
+    if (link?.effectiveSeerrUserId && link.manualSeerrUserId == null) {
+      const users = await this.buildSeerrIntegration(seerrSettings.baseUrl, seerrSettings.apiKey).getUsers();
+      if (revision !== this.db.getSeerrSettingsRevision() || !this.isSameRequestConnection(seerrSettings, plexRevision)) {
+        throw new Error("Seerr connection changed during mapping verification.");
+      }
+      this.reconcileCachedSeerrMatches(users);
+      link = this.db.getSeerrUserLink(userId);
+    }
     const canResolveMapping = link?.manualSeerrUserId == null;
     if (link?.mappingStatus === "manual_pending") {
       throw new Error("The Seerr connection changed. Confirm this user's mapping in the Users page first.");
@@ -4184,8 +4192,7 @@ export class HubarrServices {
     }
 
     if (!link?.effectiveSeerrUserId) {
-      // The same queued sync path handles user import and records the attempt
-      // in History when the owner clicks Request or Retry for an unlinked user.
+      // Queued resolution records the import or mapping attempt in History.
       const runId = await this.enqueueSeerrRequestSync({
         mode: "item", userId, plexItemId, mediaType: item.type, tmdbId, triggeredBy: "manual",
         settingsRevision: revision, plexRevision

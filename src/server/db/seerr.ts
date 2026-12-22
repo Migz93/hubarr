@@ -159,8 +159,7 @@ export function deleteSeerrUserLink(db: Database.Database, userId: number): void
 
 const SEERR_PRESENT_OUTCOMES = ["created", "already_requested", "already_available", "added_directly"];
 
-// Unlinked owners observe remote title state without owning the request.
-// Discard those observations when the owner will no longer refresh them.
+// Remove observations that unlinked owners can no longer refresh.
 export function clearUnlinkedTerminalObservationsForUser(db: Database.Database, userId: number): void {
   db.prepare(`
     DELETE FROM seerr_request_state
@@ -233,8 +232,7 @@ function rowToRequestState(row: SeerrRequestStateRow): SeerrRequestState {
   };
 }
 
-// Resolve the type from the canonical Plex ID first, then cached watchlist rows
-// and known aliases. Older records with no known type retain legacy matching.
+// Resolve type from the canonical ID, cached rows, then aliases.
 function seerrMediaTypeSql(plexItemIdSql: string): string {
   return `COALESCE(
     (SELECT media_type FROM media_items WHERE canonical_plex_item_id = lower(${plexItemIdSql})),
@@ -246,8 +244,7 @@ function seerrMediaTypeSql(plexItemIdSql: string): string {
   )`;
 }
 
-// Historical attributed requests remain visible. Unlinked observations
-// cannot establish availability after their owner stops tracking the title.
+// Keep attributed history; stale unlinked observations are invalid.
 const currentObservationSql = `(
   s.effective_seerr_user_id IS NOT NULL
   OR s.outcome IS NULL
@@ -257,8 +254,7 @@ const currentObservationSql = `(
   )
 )`;
 
-// Prefer current cached metadata over historical aliases. A shared IMDb or
-// discover key cannot make different known TMDB titles equivalent.
+// Known TMDB identity overrides shared aliases.
 function knownTmdbIdSql(plexItemIdSql: string): string {
   return `(
     SELECT CASE COUNT(DISTINCT tmdb_id)
@@ -280,8 +276,7 @@ function knownTmdbIdSql(plexItemIdSql: string): string {
 }
 
 function compatibleSeerrTmdbIds(targetIdSql: string, stateIdSql: string, stateTmdbSql: string): string {
-  // -1 identifies conflicting current owner metadata for the same Plex ID.
-  // Ambiguous titles must not inherit another owner's cached Seerr state.
+  // -1 marks conflicting owner metadata.
   return `(
     SELECT CASE WHEN target_tmdb = -1 OR state_tmdb = -1 THEN 0
       ELSE COALESCE(target_tmdb = state_tmdb, 1) END

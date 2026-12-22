@@ -297,8 +297,7 @@ function reconcileWatchlistIdentity(
   const lastKnownTmdbId = !changed && ids.length === 0 ? previousId : undefined;
   if (changed) {
     db.prepare("DELETE FROM seerr_request_state WHERE user_id = ? AND plex_item_id = ?").run(userId, item.plexItemId);
-    // A corrected identity must not retain a prior provider alias. Current
-    // identifiers are reinserted by the caller in the same transaction.
+    // Replace obsolete aliases in the caller's transaction.
     db.prepare(`
       DELETE FROM media_item_identifiers
       WHERE media_item_id = (SELECT id FROM media_items WHERE canonical_plex_item_id = ?)
@@ -424,8 +423,7 @@ export function hasAvailableWatchlistAlias(
 }
 
 export function hasConflictingWatchlistIdentity(db: Database.Database, item: WatchlistItem): boolean {
-  // Use the (user_id, plex_item_id) index for each owner instead of scanning
-  // the entire watchlist on every Seerr eligibility recheck.
+  // Use the compound owner/item index for eligibility checks.
   const rows = db.prepare(`
     SELECT w.plex_item_id AS plexItemId, w.added_at AS addedAt, w.type, w.raw_payload AS rawPayload
     FROM users u CROSS JOIN watchlist_cache w

@@ -690,6 +690,7 @@ test("connection changes stop queued requests pending mapping refresh", async (t
     tmdbId === 1 && requests.includes(801) ? { id: 1, status: 5 } : null
   );
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => {
+    if (!requests.length) return [seerrAccount(501, "alice", 11), seerrAccount(502, "bob", 12)];
     if (!mappingAvailable) throw new Error("Seerr user list temporarily unavailable");
     return [
       seerrAccount(801, "alice", 11),
@@ -709,6 +710,7 @@ test("connection changes stop queued requests pending mapping refresh", async (t
   ]);
   for (const [index, user] of db.listUsers().entries()) {
     db.updateUser(user.id, { enabled: true });
+    db.upsertUserIdentifierAlias(user.id, String(index + 11));
     db.upsertWatchlistItem(user.id, missingItem(`movie-${index + 1}`, user.displayName));
     db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: index + 501 });
   }
@@ -799,6 +801,8 @@ test("mapping refresh stops in-flight requests", async (t) => {
   });
   saveSeerrFixture(db, { autoImportPlexUsers: false });
   const user = seedAliceWithMissingItem(db);
+  mockAliceSeerrAccount(t, db);
+  db.upsertUserIdentifierAlias(user.id, "11");
   db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
 
   await service.runSeerrRequestSync();
@@ -869,9 +873,16 @@ test("mapping reconciliation clears obsolete unlinked state", async (t) => {
   await service.runSeerrRequestSync({ mode: "all", triggeredBy: "settings", settingsRevision: db.getSeerrSettingsRevision() });
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 501);
   assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
+  accounts = [seerrAccount(501, "bob", 12)];
+  const requested = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => ({ id: 90 }));
+  assert.equal((await service.triggerManualSeerrRequest(user.id, "movie-1")).outcome, "failed");
+  db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
+  db.updateSeerrSettings({ autoRequestEnabled: true });
+  await service.runSeerrRequestSync();
+  assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, null);
+  assert.equal(requested.mock.callCount(), 0);
   accounts = [seerrAccount(501, "alice")];
   const imported = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => assert.fail("Unverified account import"));
-  const requested = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => ({ id: 90 }));
   db.updateSeerrSettings({ autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: true });
   await service.runSeerrRequestSync();
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, null);
