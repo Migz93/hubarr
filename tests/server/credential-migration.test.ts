@@ -60,15 +60,18 @@ test("credential migration is atomic and a database-only restore retains credent
     assert.deepEqual(settings.all(), before);
 
     db.exec(`INSERT INTO users (id, plex_user_id, username, display_name, collection_name) VALUES (1, 'fixture', 'user', 'User', 'User');
-      INSERT INTO media_items (canonical_plex_item_id, media_type) VALUES ('confirmed', 'show');
+      INSERT INTO media_items (canonical_plex_item_id, media_type) VALUES ('confirmed', 'movie'), ('removed', 'movie');
+      INSERT INTO watchlist_cache (user_id, plex_item_id, title, type, source, added_at, raw_payload)
+      VALUES (1, 'confirmed', 'Confirmed', 'show', 'graphql', datetime('now'), '{}');
       INSERT INTO seerr_request_state (user_id, plex_item_id, outcome, seerr_request_id, effective_seerr_user_id, updated_at)
       VALUES (1, 'old-observation', 'already_requested', 23, 501, datetime('now')),
-             (1, 'confirmed', 'created', 24, 501, datetime('now'))`);
+             (1, 'confirmed', 'created', 24, 501, datetime('now')),
+             (1, 'removed', 'created', 25, 501, datetime('now'))`);
     db.exec("DROP TRIGGER fail_rewrite");
     runMigrations(db);
-    assert.deepEqual(db.prepare("SELECT plex_item_id FROM seerr_request_state").pluck().all(), ["confirmed"]);
+    assert.deepEqual(db.prepare("SELECT plex_item_id FROM seerr_request_state ORDER BY plex_item_id").pluck().all(), ["confirmed", "removed"]);
     assert.equal(db.pragma("user_version", { simple: true }), 4);
-    assert.equal(db.prepare("SELECT media_type FROM seerr_request_state").pluck().get(), "show");
+    assert.deepEqual(db.prepare("SELECT media_type FROM seerr_request_state ORDER BY plex_item_id").pluck().all(), ["show", null]);
     const plan = db.prepare("EXPLAIN QUERY PLAN SELECT raw_payload FROM watchlist_cache WHERE lower(plex_item_id) = ?").all("movie-1");
     assert.match(JSON.stringify(plan), /idx_watchlist_cache_lower_plex_item_id/);
     assert.equal(db.pragma("secure_delete", { simple: true }), secureDelete);

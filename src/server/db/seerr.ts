@@ -284,9 +284,9 @@ function compatibleSeerrTmdbIds(targetIdSql: string, stateIdSql: string, stateTm
   )`;
 }
 
-function compatibleSeerrMediaTypes(targetIdSql: string, stateIdSql: string, recordedTypeSql: string): string {
-  return `(SELECT CASE WHEN target_type = 'ambiguous' OR state_type = 'ambiguous' THEN 0 ELSE COALESCE(target_type = state_type, 1) END
-    FROM (SELECT ${seerrMediaTypeSql(targetIdSql)} AS target_type, COALESCE(${recordedTypeSql}, ${seerrMediaTypeSql(stateIdSql)}) AS state_type))`;
+function compatibleSeerrMediaTypes(targetIdSql: string, recordedTypeSql: string): string {
+  return `(SELECT target_type IS state_type AND target_type IS NOT 'ambiguous'
+    FROM (SELECT ${seerrMediaTypeSql(targetIdSql)} AS target_type, ${recordedTypeSql} AS state_type))`;
 }
 
 function findEquivalentSeerrRequestStateId(
@@ -334,7 +334,7 @@ function findEquivalentSeerrRequestStateId(
           WHERE ti.identifier_value = 'tmdb://' || s.tmdb_id
         )
       )
-      AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "s.plex_item_id", "s.media_type")}
+      AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "s.media_type")}
       AND (lower(s.plex_item_id) = (SELECT plex_item_id FROM target_item) OR
         ${compatibleSeerrTmdbIds("(SELECT plex_item_id FROM target_item)", "s.plex_item_id", "s.tmdb_id")})
     ORDER BY
@@ -433,7 +433,7 @@ export function listSeerrRequestStatesForItem(
            FROM target_identifiers ti
            WHERE ti.identifier_value = 'tmdb://' || s.tmdb_id
          ))
-        AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "s.plex_item_id", "s.media_type")}
+        AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "s.media_type")}
         AND ${compatibleSeerrTmdbIds("(SELECT plex_item_id FROM target_item)", "s.plex_item_id", "s.tmdb_id")}
         AND ${currentObservationSql}
       ORDER BY s.updated_at DESC, s.id DESC
@@ -514,7 +514,7 @@ export function listSeerrRequestedPlexItemIds(
       FROM seerr_request_state s
       WHERE s.outcome IN (${outcomeSql})
         AND ${currentObservationSql}
-        AND ${compatibleSeerrMediaTypes("ii.plex_item_id", "s.plex_item_id", "s.media_type")}
+        AND ${compatibleSeerrMediaTypes("ii.plex_item_id", "s.media_type")}
         AND (
           lower(s.plex_item_id) = ii.plex_item_id
           OR s.tmdb_id = ii.tmdb_id
@@ -668,7 +668,7 @@ export function deleteSeerrRequestState(
           WHERE ti.identifier_value = 'tmdb://' || seerr_request_state.tmdb_id
         )
       )
-      AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "seerr_request_state.plex_item_id", "seerr_request_state.media_type")}
+      AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "seerr_request_state.media_type")}
       AND (lower(plex_item_id) = (SELECT plex_item_id FROM target_item) OR
         ${compatibleSeerrTmdbIds("(SELECT plex_item_id FROM target_item)", "seerr_request_state.plex_item_id", "seerr_request_state.tmdb_id")})
   `).run(normalizedPlexItemId, normalizedPlexItemId, normalizedPlexItemId, userId, normalizedPlexItemId);
