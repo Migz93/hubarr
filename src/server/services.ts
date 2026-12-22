@@ -3546,10 +3546,10 @@ export class HubarrServices {
 
     for (const user of users) {
       let plexId = this.db.getUserPlexNumericId(user.id);
-      let match = SeerrIntegration.autoMatchUser(seerrUsers, user.username, plexId);
+      let match = SeerrIntegration.autoMatchUser(seerrUsers, plexId);
       // Remember the independently verified Plex identity. Seerr's local user
       // IDs can change, while the Plex account ID is stable across imports.
-      if ((hasPlexIds && !plexId) || (match && (!plexId || match.plexId !== Number(plexId)))) {
+      if (hasPlexIds && !plexId) {
         try {
           plex ??= this.getPlexIntegration();
           const resolvedId = await plex.findSeerrPlexAccountId(user);
@@ -3558,7 +3558,7 @@ export class HubarrServices {
             throw new Error("Current Plex username does not resolve to the verified account ID.");
           }
           plexId = resolvedId;
-          match = SeerrIntegration.autoMatchUser(seerrUsers, user.username, plexId);
+          match = SeerrIntegration.autoMatchUser(seerrUsers, plexId);
         } catch (err) {
           this.logger.debug("Could not resolve Plex account ID during Seerr user matching", {
             userId: user.id,
@@ -3593,7 +3593,7 @@ export class HubarrServices {
         userId: user.id,
         displayName: user.displayName,
         autoMatchedSeerrUserId: match?.id ?? null,
-        matchedVia: match ? (match.plexUsername?.toLowerCase() === user.username.toLowerCase() ? "plexUsername" : "usernameOrPlexId") : null
+        matchedVia: match ? "plexId" : null
       });
     }
   }
@@ -3640,7 +3640,7 @@ export class HubarrServices {
     if (!canResolve()) return;
     const existingUsers = await seerr.getUsers();
     let plexId = this.db.getUserPlexNumericId(friend.id);
-    let match = SeerrIntegration.autoMatchUser(existingUsers, friend.username, plexId);
+    let match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
     let imported = false;
     if (!canResolve()) return;
 
@@ -3649,7 +3649,7 @@ export class HubarrServices {
     const autoImportEnabled = settings.autoImportPlexUsers &&
       (this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? settings.autoRequestEnabled);
     if (!match && !autoImportEnabled && (plexId !== null || !hasPlexIds)) return;
-    if (!match || !plexId || match.plexId !== Number(plexId)) {
+    if (!match) {
       const resolvedId = await this.getPlexIntegration().findSeerrPlexAccountId(friend);
       if (!canResolve()) return;
       if (!resolvedId) throw new Error("Could not resolve a Plex account ID with access to the configured server.");
@@ -3660,10 +3660,10 @@ export class HubarrServices {
       // Persist the verified Plex identity before the remote write. A timed-out
       // import may have completed, so retries must still prefer the numeric ID.
       this.db.upsertUserIdentifierAlias(friend.id, plexId);
-      match = SeerrIntegration.autoMatchUser(existingUsers, friend.username, plexId);
+      match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
       if (!match) {
         if (existingUsers.some((user) => user.plexId == null && user.plexUsername?.trim().toLowerCase() === friend.username.trim().toLowerCase())) {
-          throw new Error("Ambiguous Seerr Plex username. Select a manual mapping.");
+          throw new Error("Seerr account has no verified Plex ID. Select a manual mapping.");
         }
         if (!autoImportEnabled || !canResolve()) return;
         const currentSettings = this.db.getSeerrSettings();
@@ -3693,16 +3693,14 @@ export class HubarrServices {
         // Seerr can refresh or import an account without returning it in createdUsers.
         // Fetch the current users and verify the exact Plex identity before linking.
         const users = await seerr.getUsers();
-        const verifiedUsers = users.filter((user) => user.plexId === Number(plexId) ||
-          (user.plexId == null && user.plexUsername?.trim().toLowerCase() === friend.username.trim().toLowerCase()));
-        match = SeerrIntegration.autoMatchUser(verifiedUsers, friend.username, plexId);
+        match = SeerrIntegration.autoMatchUser(users, plexId);
         imported = true;
       }
     }
 
     if (!canResolve()) return;
     if (!match || !Number.isSafeInteger(match.id) || match.id <= 0) {
-      throw new Error("Seerr did not return the imported Plex account. Verify the user's access to Seerr's Plex server.");
+      throw new Error("Seerr did not return a verified Plex account. Check access or select a manual mapping.");
     }
 
     this.db.upsertSeerrUserLink({ userId: friend.id, autoMatchedSeerrUserId: match.id });

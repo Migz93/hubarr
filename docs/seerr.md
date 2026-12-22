@@ -55,19 +55,16 @@ Each Hubarr user can be linked to a Seerr user. The link is stored in
 
 | Status | Meaning |
 |---|---|
-| `auto` | Matched automatically by username |
+| `auto` | Matched automatically by verified Plex ID |
 | `manual` | Manually overridden in the Users edit modal, including explicit No User Selected |
 | `manual_pending` | A previous manual mapping requires confirmation after a Seerr connection change |
 | `unlinked` | No match found and no manual override |
 
-### Auto-matching priority
+### Automatic matching
 
-1. Verified numeric Plex account ID, when known
-2. Exact `plexUsername` match (case-insensitive)
-
-Local-only and ambiguous accounts require manual mapping. Hubarr refreshes
-legacy mappings and stores verified Plex IDs. Username-only matches require
-current Plex verification. The service account is excluded.
+Automatic matching requires the same verified numeric Plex account ID in Hubarr
+and Seerr. Accounts without a numeric Plex ID require manual mapping. Hubarr
+refreshes legacy mappings and excludes the dedicated service account.
 
 ### Manual override
 

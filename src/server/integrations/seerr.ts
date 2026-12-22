@@ -248,27 +248,12 @@ export class SeerrIntegration {
     return users;
   }
 
-  /**
-   * Prefer a verified Plex account ID, then an exact Plex username.
-   * Local-only Seerr accounts require an explicit manual mapping.
-   */
-  static autoMatchUser(seerrUsers: SeerrUser[], plexUsername: string, plexId?: string | null): SeerrUser | null {
-    const normalized = plexUsername.trim().toLowerCase();
-    // The dedicated service account executes requests on behalf of Plex
-    // users; sharing its display username must never make it the requester.
-    const eligibleUsers = seerrUsers.filter((user) => user.email.trim().toLowerCase() !== SEERR_SERVICE_ACCOUNT_EMAIL);
-    const numericId = plexId ? Number(plexId) : null;
-    if (numericId !== null) {
-      const byId = eligibleUsers.find((user) => user.plexId === numericId);
-      if (byId) return byId;
-    }
-
-    // Do not match a different Plex account merely because its username matches.
-    const matchingUsers = numericId === null ? eligibleUsers : eligibleUsers.filter((user) => user.plexId == null);
-
-    // A local username is not proof that a Seerr account belongs to the
-    // watchlist's Plex user.
-    const matches = matchingUsers.filter((user) => user.plexUsername?.trim().toLowerCase() === normalized);
+  /** Match only a verified numeric Plex account ID. */
+  static autoMatchUser(seerrUsers: SeerrUser[], plexId: string | null): SeerrUser | null {
+    const numericId = Number(plexId);
+    if (!Number.isSafeInteger(numericId) || numericId <= 0) return null;
+    const matches = seerrUsers.filter((user) => user.plexId === numericId &&
+      user.email.trim().toLowerCase() !== SEERR_SERVICE_ACCOUNT_EMAIL);
     return matches.length === 1 ? matches[0] : null;
   }
 

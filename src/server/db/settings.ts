@@ -316,7 +316,7 @@ export interface SeerrStoredSettings {
   serviceAccountSeerrUserId: number | null;
 }
 
-const SEERR_MAPPING_POLICY_VERSION = 2;
+const SEERR_MAPPING_POLICY_VERSION = 3;
 
 const defaultSeerrSettings: SeerrStoredSettings = {
   enabled: false,

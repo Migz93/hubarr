@@ -28,7 +28,7 @@ function mockAliceSeerrAccount(t: test.TestContext, db: HubarrDatabase) {
   savePlexFixture(db);
   const lookup = mockPlexAccount(t);
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
-    seerrAccount(501, "alice")
+    seerrAccount(501, "alice", 11)
   ]);
   return lookup;
 }
@@ -259,16 +259,14 @@ test("disabling Seerr during a run prevents new requests for later users", async
 });
 
 
-test("Seerr local usernames cannot override a conflicting Plex identity", () => {
-  const conflicting = { id: 501, plexUsername: "bob", plexId: null, username: "alice", displayName: null, email: "" };
-  const local = { id: 502, plexUsername: null, plexId: null, username: "alice", displayName: null, email: "" };
-  assert.equal(SeerrIntegration.autoMatchUser([conflicting], "alice"), null);
-  assert.equal(SeerrIntegration.autoMatchUser([conflicting], "alice", "11"), null);
-  assert.equal(SeerrIntegration.autoMatchUser([{ ...local, plexId: 12 }], "alice"), null);
-  assert.equal(SeerrIntegration.autoMatchUser([conflicting, local], "alice"), null);
-  assert.equal(SeerrIntegration.autoMatchUser([local], "alice", "11"), null);
-  assert.equal(SeerrIntegration.autoMatchUser([conflicting], "bob")?.id, 501);
-  assert.equal(SeerrIntegration.autoMatchUser([conflicting, { ...conflicting, id: 502 }], "bob"), null);
+test("Seerr matching requires a unique verified numeric Plex ID", () => {
+  const user = seerrAccount(501, "alice");
+  assert.equal(SeerrIntegration.autoMatchUser([user], "11"), null);
+  const verified = seerrAccount(501, "old-username", 11);
+  assert.equal(SeerrIntegration.autoMatchUser([verified], null), null);
+  assert.equal(SeerrIntegration.autoMatchUser([verified], "12"), null);
+  assert.equal(SeerrIntegration.autoMatchUser([verified], "11")?.id, 501);
+  assert.equal(SeerrIntegration.autoMatchUser([verified, { ...verified, id: 502 }], "11"), null);
 });
 
 test("targeted Seerr import respects account mappings and request preferences", async (t) => {
@@ -459,7 +457,7 @@ test("Seerr automatic import rechecks opt-outs after the existing-user lookup", 
   mockMissingMovie(t);
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => {
     db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: -1, autoRequestEnabledOverride: false });
-    return [seerrAccount(501, "alice")];
+    return [seerrAccount(501, "alice", 11)];
   });
   const importUser = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => {
     assert.fail("Must not import after opt-out");
@@ -692,8 +690,8 @@ test("connection changes stop queued requests pending mapping refresh", async (t
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => {
     if (!mappingAvailable) throw new Error("Seerr user list temporarily unavailable");
     return [
-      seerrAccount(801, "alice"),
-      seerrAccount(802, "bob")
+      seerrAccount(801, "alice", 11),
+      seerrAccount(802, "bob", 12)
     ];
   });
   t.mock.method(SeerrIntegration.prototype, "createRequest", async (_id: number, _kind: string, requester: number) => {
@@ -851,7 +849,10 @@ test("legacy automatic service-account links are refreshed before a manual reque
 
 test("mapping reconciliation clears obsolete unlinked state", async (t) => {
   const { db, service } = createSeerrFixture(t);
-  const lookup = mockAliceSeerrAccount(t, db);
+  savePlexFixture(db);
+  const lookup = mockPlexAccount(t);
+  let accounts = [seerrAccount(501, "alice", 11)];
+  t.mock.method(SeerrIntegration.prototype, "getUsers", async () => accounts);
   mockMissingMovie(t);
   lookup.mock.mockImplementation(async () => { throw new Error("Plex username reassigned"); });
   saveSeerrFixture(db, { autoRequestEnabled: false, autoImportPlexUsers: false });
@@ -866,6 +867,17 @@ test("mapping reconciliation clears obsolete unlinked state", async (t) => {
   await service.runSeerrRequestSync({ mode: "all", triggeredBy: "settings", settingsRevision: db.getSeerrSettingsRevision() });
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 501);
   assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
+  accounts = [seerrAccount(501, "alice")];
+  const imported = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => assert.fail("Unverified account import"));
+  const requested = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => ({ id: 90 }));
+  db.updateSeerrSettings({ autoRequestEnabled: true, autoImportPlexUsers: true, mappingRefreshRequired: true });
+  await service.runSeerrRequestSync();
+  assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, null);
+  assert.equal(imported.mock.callCount(), 0);
+  assert.equal(requested.mock.callCount(), 0);
+  db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
+  assert.equal((await service.triggerManualSeerrRequest(user.id, "movie-1")).outcome, "created");
+  assert.equal(requested.mock.callCount(), 1);
 });
 
 test("Plex connection change stops account import", async (t) => {
