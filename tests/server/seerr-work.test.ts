@@ -1661,10 +1661,13 @@ test("grouped request uses selected owner identity", async (t) => {
   assert.deepEqual(imports, ["12"]);
   assert.deepEqual(requests, [{ id: 42, requester: 502 }]);
   assert.equal(db.getSeerrUserLink(alice.id)?.effectiveSeerrUserId, null);
-  db.upsertSeerrRequestState({ userId: alice.id, plexItemId: "movie-42", tmdbId: 42, outcome: "created", seerrRequestId: 99, effectiveSeerrUserId: 501 });
-  status.mock.mockImplementation(async () => ({ id: 42, status: 2, requests: [{ id: 90, requestedBy: { id: 502 } }] }));
-  await service.runSeerrRequestSync();
-  assert.equal(db.getSeerrRequestState(alice.id, "movie-42"), null);
+  for (const [remoteStatus, manual] of [[2, false], [5, false], [5, true]] as const) {
+    db.upsertSeerrRequestState({ userId: alice.id, plexItemId: "movie-42", tmdbId: 42, outcome: "created", seerrRequestId: 99, effectiveSeerrUserId: 501 });
+    status.mock.mockImplementation(async () => ({ id: 42, status: remoteStatus, requests: [{ id: 90, requestedBy: { id: 502 } }] }));
+    if (!manual) await service.runSeerrRequestSync();
+    else await service.triggerManualSeerrRequest(bob.id, owner.plexItemId);
+    assert.equal(db.getSeerrRequestState(alice.id, "movie-42"), null);
+  }
 });
 
 test("removed owners cannot block other requests", (t) => {

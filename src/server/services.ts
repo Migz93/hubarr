@@ -1253,6 +1253,12 @@ export class HubarrServices {
     return hasChanges ? "changes" : "no_changes";
   }
 
+  private reconcileSeerrRequestObservations(states: SeerrRequestState[], requests: SeerrCheckResult["observedRequests"]): void {
+    if (requests?.length) this.db.clearStaleTerminalObservations(states.filter((state) => state.seerrRequestId != null &&
+      !requests.some((request) => request.id === state.seerrRequestId &&
+        (request.requestedBy?.id == null || request.requestedBy.id === state.effectiveSeerrUserId))));
+  }
+
   private confirmedSeerrRequest(
     previous: SeerrRequestState | null, requester: number | null, tmdbId: number, requests: SeerrCheckResult["observedRequests"]
   ): SeerrRequestState | null {
@@ -3952,11 +3958,7 @@ export class HubarrServices {
       const evaluation = seerr.evaluateMediaInfo(mediaInfo, requesterSeerrUserId ?? 0);
 
       if (evaluation) {
-        if (evaluation.outcome === "already_requested" && mediaInfo?.requests?.length) {
-          this.db.clearStaleTerminalObservations(earlierObservations.filter((state) => state.seerrRequestId != null &&
-            !mediaInfo.requests?.some((request) => request.id === state.seerrRequestId &&
-              (request.requestedBy?.id == null || request.requestedBy.id === state.effectiveSeerrUserId))));
-        }
+        this.reconcileSeerrRequestObservations(earlierObservations, mediaInfo?.requests);
         recordExisting(item, tmdbId, evaluation, mediaInfo);
         continue;
       }
@@ -4228,6 +4230,7 @@ export class HubarrServices {
       : requesterSeerrUserId;
 
     const beforeRequest = this.db.getSeerrRequestState(userId, plexItemId);
+    const earlierObservations = this.db.listSeerrRequestStatesForItem(plexItemId, true);
     const seerr = this.buildSeerrIntegration(seerrSettings.baseUrl, seerrSettings.apiKey);
     const result = await seerr.checkAndRequest(
       tmdbId,
@@ -4250,6 +4253,9 @@ export class HubarrServices {
 
     if (!this.isSameRequestConnection(seerrSettings, plexRevision)) {
       throw new Error("Integration connection changed during the request. Check Seerr before retrying.");
+    }
+    if (this.getCurrentSeerrItem(userId, item)) {
+      this.reconcileSeerrRequestObservations(earlierObservations, result.observedRequests);
     }
     const currentState = this.db.getSeerrRequestState(userId, plexItemId);
     const confirmedRequest = this.confirmedSeerrRequest(currentState, requesterSeerrUserId, tmdbId, result.observedRequests);
