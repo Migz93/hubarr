@@ -446,11 +446,14 @@ test("targeted Seerr import respects account mappings and request preferences", 
   assert.equal(db.getSeerrUserLink(userId("existing"))?.effectiveSeerrUserId, 505);
 });
 
-test("Seerr automatic import rechecks opt-outs after the existing-user lookup", async (t) => {
+test("import rechecks opt-outs after user lookup", async (t) => {
   const { db, service } = createSeerrFixture(t);
 
   saveSeerrFixture(db, { autoRequestEnabled: false });
-  const user = seedAliceWithMissingItem(db);
+  const [user, bob] = seedEnabledAliceAndBob(db);
+  db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
+  db.upsertUserIdentifierAlias(bob.id, "12");
+  db.upsertSeerrUserLink({ userId: bob.id, autoMatchedSeerrUserId: 501 });
   db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: true });
   mockMissingMovie(t);
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => {
@@ -469,6 +472,7 @@ test("Seerr automatic import rechecks opt-outs after the existing-user lookup", 
   assert.equal(request.mock.callCount(), 0);
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, null);
   assert.equal(db.getSeerrUserLink(user.id)?.manualSeerrUserId, -1);
+  assert.equal(db.getSeerrUserLink(bob.id)?.effectiveSeerrUserId, null);
 });
 
 

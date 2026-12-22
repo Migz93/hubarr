@@ -3629,26 +3629,27 @@ export class HubarrServices {
     manualRequest: boolean
   ): Promise<SeerrMappingResolution | undefined> {
     const settingsRevision = this.db.getSeerrSettingsRevision();
+    const connectionCurrent = () => this.db.getSeerrSettingsRevision() === settingsRevision &&
+      this.db.getPlexSettingsRevision() === plexRevision && !this.db.getSeerrSettings().mappingRefreshRequired;
     const canResolve = () => {
       const link = this.db.getSeerrUserLink(friend.id);
       const settings = this.db.getSeerrSettings();
       const user = this.db.getUser(friend.id);
-      return this.db.getSeerrSettingsRevision() === settingsRevision &&
-        this.db.getPlexSettingsRevision() === plexRevision &&
+      return connectionCurrent() &&
         user?.username === friend.username && (user.enabled || this.db.getAppSettings().trackAllUsers) &&
-        settings.enabled && !settings.mappingRefreshRequired && this.isCurrentMissingSeerrItem(friend.id, item, manualRequest) &&
+        settings.enabled && this.isCurrentMissingSeerrItem(friend.id, item, manualRequest) &&
         (manualRequest || (link?.autoRequestEnabledOverride ?? settings.autoRequestEnabled)) &&
         link?.manualSeerrUserId == null && !link?.effectiveSeerrUserId;
     };
 
     if (!canResolve()) return;
     let existingUsers = await seerr.getUsers();
-    if (!canResolve()) return;
+    if (!connectionCurrent()) return;
     this.reconcileCachedSeerrMatches(existingUsers);
+    if (!canResolve()) return;
     let plexId = this.db.getUserPlexNumericId(friend.id);
     let match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
     let imported = false;
-    if (!canResolve()) return;
 
     const hasPlexIds = existingUsers.some((user) => user.plexId != null);
     const settings = this.db.getSeerrSettings();
@@ -3688,7 +3689,7 @@ export class HubarrServices {
         if (!canResolve()) return;
         const existing = seerr.evaluateMediaInfo(mediaInfo, 0);
         if (existing) return { existing, mediaInfo };
-        // A preference edit during the status lookup must also prevent import.
+        // Recheck preferences before import.
         const latestSettings = this.db.getSeerrSettings();
         if (!latestSettings.autoImportPlexUsers ||
             !(this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? latestSettings.autoRequestEnabled)) return;
@@ -3696,8 +3697,9 @@ export class HubarrServices {
 
         // Verify the imported identity against the refreshed user list.
         existingUsers = await seerr.getUsers();
-        if (!canResolve()) return;
+        if (!connectionCurrent()) return;
         this.reconcileCachedSeerrMatches(existingUsers);
+        if (!canResolve()) return;
         match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
         imported = true;
       }
@@ -3757,8 +3759,7 @@ export class HubarrServices {
       return;
     }
 
-    // Work was captured before this user was processed. An explicit opt-out
-    // may have arrived in the meantime; preserve previous request outcomes.
+    // Preserve outcomes if the user opted out after work was prepared.
     if (!link?.effectiveSeerrUserId && !canResolveMapping) return;
 
     let requesterSeerrUserId = link?.effectiveSeerrUserId ?? null;
@@ -3793,8 +3794,7 @@ export class HubarrServices {
     const recordExisting = (item: WatchlistItem, tmdbId: number, evaluation: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>, mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>>) => {
       if (!statusOwnerCurrent()) return;
       const currentAutoRequest = this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? this.db.getSeerrSettings().autoRequestEnabled;
-      // A manual-only unlinked observation has no automatic refresh path.
-      // Return the live outcome via History without blocking future requests.
+      // Manual-only unlinked observations belong in History, not request state.
       const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
       const confirmedRequest = this.confirmedSeerrRequest(previousState, requesterSeerrUserId, tmdbId, mediaInfo?.requests);
       const seerrRequestId = confirmedRequest?.seerrRequestId ?? evaluation.seerrRequestId;
@@ -3808,8 +3808,7 @@ export class HubarrServices {
           seerrRequestId,
           seerrMediaId: evaluation.seerrMediaId,
           tmdbId,
-          // Preserve the proof of a request Hubarr actually created while
-          // Seerr continues to report that exact request as pending.
+          // Retain proof of a created request while it remains pending.
           outcome: confirmedRequest?.outcome === "created" && evaluation.outcome === "already_requested"
             ? "created" : evaluation.outcome,
           effectiveSeerrUserId: attributed ? confirmedRequest?.effectiveSeerrUserId ?? requesterSeerrUserId : null,
