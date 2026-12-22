@@ -87,6 +87,7 @@ type SeerrRequestSyncScope =
 type SeerrRequestProcessingOptions = {
   requireAutoRequest: boolean;
   manualRequest: boolean;
+  manualSeerrUserId: number | null;
 };
 
 type SeerrMappingResolution =
@@ -3493,7 +3494,9 @@ export class HubarrServices {
       for (const entry of work) {
         if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired ||
             this.db.getPlexSettingsRevision() !== plexRevision) break;
-        await this.processSeerrRequestsForUser(entry.user, entry.items, runId, { requireAutoRequest, manualRequest }, connection);
+        await this.processSeerrRequestsForUser(entry.user, entry.items, runId, {
+          requireAutoRequest, manualRequest, manualSeerrUserId: scope.mode === "item" ? scope.manualSeerrUserId : null
+        }, connection);
         processedUsers++;
         this.updateRunProgressSummary(runId, "seerr", processedUsers, work.length);
       }
@@ -3751,6 +3754,13 @@ export class HubarrServices {
       { baseUrl: seerrSettings.baseUrl, apiKey: seerrSettings.apiKey },
       this.logger
     );
+    const assertManualMappingCurrent = () => {
+      if (options.manualRequest &&
+          (this.db.getSeerrUserLink(friend.id)?.manualSeerrUserId ?? null) !== options.manualSeerrUserId) {
+        throw new Error("Seerr mapping changed during the queued manual request. Retry the request.");
+      }
+    };
+    assertManualMappingCurrent();
     let link = this.db.getSeerrUserLink(friend.id);
     if (link?.effectiveSeerrUserId && link.manualSeerrUserId == null) {
       try {
@@ -3759,12 +3769,14 @@ export class HubarrServices {
         this.reconcileCachedSeerrMatches(users);
         link = this.db.getSeerrUserLink(friend.id);
       } catch (err) {
+        assertManualMappingCurrent();
         this.db.addSyncRunItem(runId, "seerr.request.failed", "error", {
           userId: friend.id, outcome: "failed", error: err instanceof Error ? err.message : String(err)
         }, friend.id);
         return;
       }
     }
+    assertManualMappingCurrent();
     const autoRequest = link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled;
     const requestEnabled = options.manualRequest || autoRequest;
     const canResolveMapping = requestEnabled && link?.manualSeerrUserId == null;
@@ -3792,6 +3804,7 @@ export class HubarrServices {
     let mappingAttempted = false;
 
     const adoptNewRequester = () => {
+      assertManualMappingCurrent();
       if (requesterSeerrUserId) return;
       const currentLink = this.db.getSeerrUserLink(friend.id);
       if (!currentLink?.effectiveSeerrUserId) return;
@@ -3976,6 +3989,7 @@ export class HubarrServices {
           try {
             const resolution = await this.resolveSeerrMappingForRequest(friend, item, runId, seerr, plexRevision, options.manualRequest);
             if (resolution) {
+              assertManualMappingCurrent();
               if (!connectionIsCurrent()) return;
               if (statusOwnerCurrent() && this.getCurrentSeerrItem(friend.id, item) &&
                   !this.db.getSeerrRequestState(friend.id, item.plexItemId)) {
@@ -3986,6 +4000,7 @@ export class HubarrServices {
               continue;
             }
           } catch (err) {
+            assertManualMappingCurrent();
             const action = err instanceof SeerrUserImportError ? "import" : "mapping";
             mappingError = {
               message: `Seerr user ${action} failed: ${err instanceof Error ? err.message : String(err)}`,

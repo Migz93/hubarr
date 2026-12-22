@@ -700,6 +700,16 @@ test("queued import rechecks eligibility and reports attempt", async (t) => {
     await active;
     await result;
   }
+  db.updateSeerrSettings({ mappingRefreshRequired: false });
+  db.upsertSeerrUserLink({ userId: bob.id, manualSeerrUserId: null });
+  started = Promise.withResolvers<void>();
+  proceed = Promise.withResolvers<void>();
+  const remappedDuringStatus = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
+  const remappedStatusResult = assert.rejects(remappedDuringStatus, /mapping changed during the queued manual request/i);
+  await started.promise;
+  linkManualAccount(db, bob.id, 502);
+  proceed.resolve();
+  await remappedStatusResult;
   assert.equal(createRequest.mock.callCount(), 0);
 });
 
