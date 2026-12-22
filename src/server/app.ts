@@ -1664,8 +1664,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       logger.info("Seerr service account reconciled on settings save", { seerrUserId: patch.serviceAccountSeerrUserId });
     }
 
-    // Queue user matching with request processing so a stale user list cannot
-    // overwrite a mapping created by an in-flight import.
+    // Serialize matching with request processing.
     if (validatedSeerr) {
       void work.track(services.runSeerrRequestSync({
         mode: "all",
@@ -1781,7 +1780,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       }
     }
 
-    // Preserve the explicit no-user selection (-1); null enables automatic matching.
+    // -1 opts out; null enables matching.
     let manualSeerrUserId: number | null | undefined = undefined;
     if ("manualSeerrUserId" in body) {
       const v = body.manualSeerrUserId;

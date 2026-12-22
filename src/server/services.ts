@@ -3610,7 +3610,7 @@ export class HubarrServices {
   }
 
   private reconcileCachedSeerrMatches(users: SeerrUser[]): void {
-    // A Seerr ID can be reassigned. Reconcile cached matches before using this list.
+    // Clear stale automatic matches.
     for (const link of this.db.listSeerrUserLinks()) {
       if (link.autoMatchedSeerrUserId && SeerrIntegration.autoMatchUser(users,
         this.db.getUserPlexNumericId(link.userId))?.id !== link.autoMatchedSeerrUserId) {
@@ -3663,7 +3663,7 @@ export class HubarrServices {
         throw new Error("Current Plex username does not resolve to the verified account ID.");
       }
       plexId = resolvedId;
-      // Persist the verified ID before the import so retries can match it.
+      // Persist the verified ID before importing.
       this.db.upsertUserIdentifierAlias(friend.id, plexId);
       match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
       if (!match) {
@@ -3771,10 +3771,11 @@ export class HubarrServices {
       return;
     }
 
-    // Preserve outcomes if the user opted out after work was prepared.
+    // Respect opt-outs.
     if (!link?.effectiveSeerrUserId && !canResolveMapping) return;
 
     let requesterSeerrUserId = link?.effectiveSeerrUserId ?? null;
+    let manualMapping = link?.manualSeerrUserId ?? null;
     let executionSeerrUserId = requesterSeerrUserId && seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
       ? seerrSettings.serviceAccountSeerrUserId
       : requesterSeerrUserId;
@@ -3783,10 +3784,11 @@ export class HubarrServices {
 
     const adoptNewRequester = () => {
       if (requesterSeerrUserId) return;
-      const currentRequester = this.db.getSeerrUserLink(friend.id)?.effectiveSeerrUserId;
-      if (!currentRequester) return;
+      const currentLink = this.db.getSeerrUserLink(friend.id);
+      if (!currentLink?.effectiveSeerrUserId) return;
       mappingError = null;
-      requesterSeerrUserId = currentRequester;
+      requesterSeerrUserId = currentLink.effectiveSeerrUserId;
+      manualMapping = currentLink.manualSeerrUserId;
       executionSeerrUserId = seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
         ? seerrSettings.serviceAccountSeerrUserId
         : requesterSeerrUserId;
@@ -3797,7 +3799,7 @@ export class HubarrServices {
       const currentUser = this.db.getUser(friend.id);
       const currentAutoRequest = currentLink?.autoRequestEnabledOverride ?? this.db.getSeerrSettings().autoRequestEnabled;
       return (currentLink?.effectiveSeerrUserId ?? null) === requesterSeerrUserId &&
-        (Boolean(requesterSeerrUserId) || currentLink?.manualSeerrUserId == null) &&
+        (currentLink?.manualSeerrUserId ?? null) === manualMapping &&
         currentUser?.username === friend.username &&
         (currentUser.enabled || this.db.getAppSettings().trackAllUsers) &&
         (options.manualRequest || currentAutoRequest);
@@ -4041,12 +4043,12 @@ export class HubarrServices {
         }
       }
 
-      // Recheck settings and mappings.
-      // Shared request lock rechecks eligibility before submission.
+      // Recheck eligibility before submitting.
       const canSubmitForUser = () => {
         const currentLink = this.db.getSeerrUserLink(friend.id);
         const currentUser = this.db.getUser(friend.id);
         return connectionIsCurrent() && currentLink?.effectiveSeerrUserId === requesterSeerrUserId &&
+          currentLink.manualSeerrUserId === manualMapping &&
           (options.manualRequest || currentLink.autoRequestEnabled) && currentUser?.username === friend.username &&
           (currentUser.enabled || this.db.getAppSettings().trackAllUsers);
       };
@@ -4227,8 +4229,10 @@ export class HubarrServices {
       requesterSeerrUserId,
       executionSeerrUserId,
       () => {
+        const currentLink = this.db.getSeerrUserLink(userId);
         if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired ||
-            this.db.getPlexSettingsRevision() !== plexRevision || this.db.getSeerrUserLink(userId)?.effectiveSeerrUserId !== requesterSeerrUserId) {
+            this.db.getPlexSettingsRevision() !== plexRevision || currentLink?.effectiveSeerrUserId !== requesterSeerrUserId ||
+            currentLink.manualSeerrUserId !== link.manualSeerrUserId) {
           throw new Error("Seerr user mapping or connection changed during the request. Retry after user matching finishes.");
         }
         if (!this.isCurrentMissingSeerrItem(userId, item, true)) {

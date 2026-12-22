@@ -413,7 +413,6 @@ test("targeted Seerr import respects account mappings and request preferences", 
   // Settings changes preserve verified numeric mappings.
   db.updateSeerrSettings({ autoImportPlexUsers: false });
   assert.equal(db.getUserPlexNumericId(userId("existing")), "12");
-  // A local username collision cannot replace the verified account.
   seerrUsers.push({ id: 508, plexUsername: null, plexId: null, username: "existing" });
   plexLookupAvailable = false;
   const beforeRefresh = entries.length;
@@ -425,7 +424,6 @@ test("targeted Seerr import respects account mappings and request preferences", 
   assert.equal(db.getSeerrUserLink(userId("existing"))?.effectiveSeerrUserId, 501);
   assert.equal(entries.slice(beforeRefresh).filter((entry) => entry.message === "Seerr user auto-match updated").length, names.length);
   seerrUsers.pop();
-  // A reused Seerr ID must not retain a stale mapping.
   seerrUsers[0] = { id: 501, plexUsername: "unrelated", plexId: 900 };
   plexLookupAvailable = false;
   db.updateSeerrSettings({ autoRequestEnabled: false });
@@ -724,7 +722,6 @@ test("connection changes stop queued requests pending mapping refresh", async (t
   mappingAvailable = true;
   const revision = db.getSeerrSettingsRevision();
   const [alice] = db.listUsers();
-  // Earlier RSS work may refresh mappings before the queued full sync.
   await service.runSeerrRequestSync({
     mode: "items", userId: alice.id, triggeredBy: "rss",
     items: db.getWatchlistItems(alice.id)
@@ -789,7 +786,12 @@ test("username changes invalidate stale reconciliation", async (t) => {
 
 test("mapping refresh stops in-flight requests", async (t) => {
   const { db, service } = createSeerrFixture(t);
+  let clearManual = false;
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async () => {
+    if (clearManual) {
+      db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: null });
+      return null;
+    }
     const revision = db.getSeerrSettingsRevision();
     db.updateSeerrSettings({ enabled: false });
     db.updateSeerrSettings({ enabled: true, mappingRefreshRequired: true });
@@ -810,6 +812,13 @@ test("mapping refresh stops in-flight requests", async (t) => {
   db.updateSeerrSettings({ mappingRefreshRequired: false });
   db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
   await assert.rejects(service.triggerManualSeerrRequest(user.id, "movie-1"), /mapping or connection changed/);
+  assert.equal(createRequest.mock.callCount(), 0);
+  clearManual = true;
+  db.updateSeerrSettings({ mappingRefreshRequired: false });
+  db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501, autoMatchedSeerrUserId: 501 });
+  await assert.rejects(service.triggerManualSeerrRequest(user.id, "movie-1"), /mapping or connection changed/);
+  db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 501 });
+  await service.runSeerrRequestSync();
   assert.equal(createRequest.mock.callCount(), 0);
 });
 

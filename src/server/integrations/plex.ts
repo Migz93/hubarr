@@ -1057,8 +1057,7 @@ export class PlexIntegration {
     if (matches.length !== 1 || !/^[1-9][0-9]*$/.test(matches[0].id) || !Number.isSafeInteger(Number(matches[0].id))) {
       throw new Error("Could not resolve a unique Plex account ID with access to the configured server.");
     }
-    // Confirm the current username still belongs to the watchlist's Community
-    // account, even if it has been reassigned since Hubarr discovered the user.
+    // Verify the username still belongs to the saved Community account.
     const accountId = /^[0-9]+$/.test(user.plexUserId)
       ? matches[0].id
       : (await this.resolveCommunityUserByUsername(matches[0].username))?.id;

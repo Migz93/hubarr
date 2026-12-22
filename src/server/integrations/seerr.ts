@@ -240,8 +240,7 @@ export class SeerrIntegration {
       }
       if (nextData.results.length === 0) throw new Error("Seerr returned an incomplete user list.");
     }
-    // Seerr reports total results across pages. If the total changes while we
-    // paginate, retry rather than treating a partial list as authoritative.
+    // Reject incomplete paginated user lists.
     if (skip === 0 && expected !== undefined && (!Number.isSafeInteger(expected) || users.length !== expected)) {
       throw new Error("Seerr returned an incomplete user list.");
     }
@@ -410,8 +409,7 @@ export class SeerrIntegration {
     }
 
     const ownRequest = requests.find((r) => r.requestedBy?.id === requesterSeerrUserId);
-    // Confirm title availability without attributing another account's
-    // request to the current watchlist owner.
+    // Existing requests retain their original requester.
     const requestId = ownRequest?.id ?? null;
     return { skip: true, outcome: "already_requested", seerrRequestId: requestId, seerrMediaId: mediaInfo.id };
   }
