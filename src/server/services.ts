@@ -1263,9 +1263,9 @@ export class HubarrServices {
     previous: SeerrRequestState | null, requester: number | null, tmdbId: number, requests: SeerrCheckResult["observedRequests"]
   ): SeerrRequestState | null {
     return previous?.effectiveSeerrUserId && (!requester || requester === previous.effectiveSeerrUserId) &&
-      previous.tmdbId === tmdbId && previous.seerrRequestId != null && requests?.some((request) =>
+      previous.tmdbId === tmdbId && previous.seerrRequestId != null && (requests === undefined || requests.some((request) =>
         request.id === previous.seerrRequestId && (request.requestedBy?.id === previous.effectiveSeerrUserId ||
-          (request.requestedBy?.id == null && previous.outcome === "created"))) ? previous : null;
+          (request.requestedBy?.id == null && previous.outcome === "created")))) ? previous : null;
   }
 
   private seerrRequestStateChanged(before: SeerrRequestState | null, after: SeerrRequestState): boolean {
@@ -3829,7 +3829,7 @@ export class HubarrServices {
           seerrMediaId: evaluation.seerrMediaId,
           tmdbId,
           // Retain proof of a created request while it remains pending.
-          outcome: confirmedRequest?.outcome === "created" && evaluation.outcome === "already_requested"
+          outcome: confirmedRequest?.outcome === "created" && evaluation.outcome !== "already_available"
             ? "created" : evaluation.outcome,
           effectiveSeerrUserId: attributed ? confirmedRequest?.effectiveSeerrUserId ?? requesterSeerrUserId : null,
           executionSeerrUserId: attributed ? confirmedRequest?.executionSeerrUserId ?? executionSeerrUserId : null
@@ -4258,7 +4258,8 @@ export class HubarrServices {
       this.reconcileSeerrRequestObservations(earlierObservations, result.observedRequests);
     }
     const currentState = this.db.getSeerrRequestState(userId, plexItemId);
-    const confirmedRequest = this.confirmedSeerrRequest(currentState, requesterSeerrUserId, tmdbId, result.observedRequests);
+    const confirmedRequest = result.outcome === "created" || result.outcome === "failed" ? null :
+      this.confirmedSeerrRequest(currentState, requesterSeerrUserId, tmdbId, result.observedRequests);
     const seerrRequestId = confirmedRequest?.seerrRequestId ?? result.seerrRequestId;
     const attributed = seerrRequestId != null;
     const cacheObservation = attributed || result.outcome === "failed" || Boolean(this.db.getSeerrUserLink(userId)?.autoRequestEnabled);
@@ -4273,7 +4274,7 @@ export class HubarrServices {
         seerrRequestId,
         seerrMediaId: result.seerrMediaId,
         tmdbId,
-        outcome: confirmedRequest?.outcome === "created" && result.outcome === "already_requested" ? "created" : result.outcome,
+        outcome: confirmedRequest?.outcome === "created" && result.outcome !== "already_available" ? "created" : result.outcome,
         lastError: result.error ?? null,
         effectiveSeerrUserId: attributed || result.outcome === "failed" ? confirmedRequest?.effectiveSeerrUserId ?? requesterSeerrUserId : null,
         executionSeerrUserId: attributed || result.outcome === "failed" ? confirmedRequest?.executionSeerrUserId ?? executionSeerrUserId : null

@@ -534,7 +534,6 @@ test("defer conflicts until Plex verifies identity", async (t) => {
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, null);
   assert.deepEqual(requests, []);
 
-  // Missing shared-account identity cannot verify a username.
   plexAvailable = true;
   await resyncMappings();
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, null);
@@ -547,7 +546,6 @@ test("defer conflicts until Plex verifies identity", async (t) => {
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 301);
   assert.deepEqual(requests, [301]);
 
-  // Known IDs need no redundant Plex lookup with imports disabled.
   users = [seerrAccount(303, "different", 12)];
   plexAvailable = false;
   db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: null });
@@ -555,7 +553,6 @@ test("defer conflicts until Plex verifies identity", async (t) => {
   assert.equal(db.getSeerrRequestState(user.id, "movie-1")?.outcome, "skipped_unlinked_user");
   plexAvailable = true;
 
-  // A reassigned username cannot replace the original Plex account.
   users = [];
   plexId = "12";
   db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: null });
@@ -1268,7 +1265,6 @@ test("replacement Seerr instance requires manual mapping confirmation", async (t
   assert.equal(db.getSeerrUserLink(alice.id)?.effectiveSeerrUserId, null);
   await assert.rejects(service.triggerManualSeerrRequest(alice.id, "movie-1"), /Confirm this user's mapping/);
 
-  // The owner can explicitly select a user on the new instance.
   db.upsertSeerrUserLink({ userId: alice.id, manualSeerrUserId: 501 });
   assert.equal(db.getSeerrUserLink(alice.id)?.mappingStatus, "manual");
   await service.triggerManualSeerrRequest(alice.id, "movie-1");
@@ -1692,7 +1688,6 @@ test("removed owners cannot block other requests", (t) => {
     assert.equal(db.listSeerrRequestStatesForItem(item.plexItemId).length, 0);
     assert.equal(db.listSeerrRequestedPlexItemIds([item.plexItemId]).size, 0);
   }
-  // Orphan observations must not block the owner.
   seedObservation();
   assert.equal(db.listSeerrRequestStatesForItem(item.plexItemId).length, 0);
   assert.equal(db.listSeerrRequestedPlexItemIds([item.plexItemId]).size, 0);
@@ -1711,13 +1706,14 @@ test("unresolved mapping preserves confirmed requests", async (t) => {
     userId: user.id, plexItemId: item.plexItemId, tmdbId: 42, seerrRequestId: 90, seerrMediaId: 420,
     outcome: "created", effectiveSeerrUserId: 501, executionSeerrUserId: 502
   });
-  let mode: "error" | "404" | "available" | "no-requester" = "error";
+  let mode: "error" | "404" | "available" | "no-requester" | "omitted" = "error";
   t.mock.method(SeerrIntegration.prototype, "getMovieStatus", async (_id: number, requireTitle: boolean) => {
     if (mode === "error") throw new Error("Temporary status failure");
     if (mode === "404") {
       if (requireTitle) throw new SeerrHttpError(404, "Missing title");
       return null;
     }
+    if (mode === "omitted") return { id: 420, status: 2 };
     return { id: 420, status: 2, requests: [mode === "no-requester" ? { id: 90 } : { id: 90, requestedBy: { id: 501 } }] };
   });
   const importUser = t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => assert.fail("Unexpected import"));
@@ -1738,6 +1734,9 @@ test("unresolved mapping preserves confirmed requests", async (t) => {
   mode = "no-requester";
   await service.runSeerrRequestSync();
   assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.seerrRequestId, 90);
+  mode = "omitted";
+  await service.runSeerrRequestSync();
+  assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.seerrRequestId, 90);
   const manual = await service.triggerManualSeerrRequest(user.id, item.plexItemId);
   assert.equal(manual.seerrRequestId, 90);
   assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.outcome, "created");
@@ -1748,6 +1747,7 @@ test("unresolved mapping preserves confirmed requests", async (t) => {
   assert.equal(state?.effectiveSeerrUserId, 501);
   assert.equal(state?.executionSeerrUserId, 502);
   assert.ok(db.listSeerrRequestedPlexItemIds([item.plexItemId]).has(item.plexItemId));
+  mode = "no-requester";
   db.upsertSeerrRequestState({ userId: user.id, plexItemId: item.plexItemId, tmdbId: 42, outcome: "already_requested", seerrRequestId: 90, effectiveSeerrUserId: 501 });
   db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: true });
   await service.runSeerrRequestSync();
