@@ -3552,7 +3552,6 @@ export class HubarrServices {
     for (const user of users) {
       let plexId = this.db.getUserPlexNumericId(user.id);
       let match = SeerrIntegration.autoMatchUser(seerrUsers, plexId);
-      // Persist verified Plex IDs across Seerr account changes.
       if (hasPlexIds && !plexId) {
         try {
           plex ??= this.getPlexIntegration();
@@ -3576,7 +3575,6 @@ export class HubarrServices {
       const currentUser = this.db.getUser(user.id);
       if (!currentUser) continue;
       if (currentUser.username !== user.username) {
-        // Discard a mapping whose username changed during lookup.
         this.db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: null });
         continue;
       }
@@ -3809,7 +3807,6 @@ export class HubarrServices {
     const recordExisting = (item: WatchlistItem, tmdbId: number, evaluation: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>, mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>>) => {
       if (!statusOwnerCurrent()) return;
       const currentAutoRequest = this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? this.db.getSeerrSettings().autoRequestEnabled;
-      // Manual-only observations belong in History.
       const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
       const confirmedRequest = evaluation.seerrRequestId && evaluation.seerrRequestId !== previousState?.seerrRequestId ? null :
         this.confirmedSeerrRequest(previousState, requesterSeerrUserId, tmdbId, mediaInfo?.requests);
@@ -3995,7 +3992,6 @@ export class HubarrServices {
         if ((!options.manualRequest && !(currentLink?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled)) ||
             (currentLink?.manualSeerrUserId != null && !currentLink.effectiveSeerrUserId)) return;
 
-        // Preserve newer manual request outcomes.
         adoptNewRequester();
         if (this.db.getSeerrRequestState(friend.id, item.plexItemId)) {
           mappingAttempted = false;
@@ -4004,7 +4000,6 @@ export class HubarrServices {
         if (!currentLink?.effectiveSeerrUserId && !statusOwnerCurrent()) return;
 
         if (options.manualRequest && !currentLink?.effectiveSeerrUserId && !mappingError) {
-          // Failed manual requests remain retryable.
           mappingError = "No matching Seerr user found. Check the user's account or retry after they are added to Seerr.";
         }
 
@@ -4030,7 +4025,6 @@ export class HubarrServices {
         }
 
         if (!requesterSeerrUserId) {
-          // Existing accounts may be matched with imports disabled.
           this.db.upsertSeerrRequestState({
             userId: friend.id, plexItemId: item.plexItemId, tmdbId, outcome: "skipped_unlinked_user"
           });
@@ -4042,7 +4036,6 @@ export class HubarrServices {
         }
       }
 
-      // Recheck eligibility before submitting.
       const canSubmitForUser = () => {
         const currentLink = this.db.getSeerrUserLink(friend.id);
         const currentUser = this.db.getUser(friend.id);

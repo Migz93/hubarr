@@ -241,9 +241,12 @@ test("integration routes return connection metadata and recover from unreadable 
   db.upsertWatchlistItem(watchlistUser.id, missingAlias);
   db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: validAlias.plexItemId, tmdbId: 123, outcome: "created", effectiveSeerrUserId: 500, seerrRequestId: 123 });
   db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: missingAlias.plexItemId, outcome: "skipped_missing_ids" });
-  const correctedSelection = encodeURIComponent(JSON.stringify({ [watchlistUser.id]: validAlias.plexItemId }));
+  db.upsertWatchlistItem(otherUser.id, missingAlias);
+  db.upsertSeerrRequestState({ userId: otherUser.id, plexItemId: missingAlias.plexItemId, tmdbId: 42, outcome: "created", seerrRequestId: 42 });
+  const correctedSelection = encodeURIComponent(JSON.stringify({ [watchlistUser.id]: validAlias.plexItemId, [otherUser.id]: missingAlias.plexItemId }));
   const aliasState = await request(`/api/watchlists/seerr-state?plexItemId=missing-123&includeEligibility=true&ownerItems=${correctedSelection}`);
   assert.equal(aliasState.status, 200);
+  assert.equal(aliasState.data.states.some((state: { tmdbId: number }) => state.tmdbId === 42), false);
   assert.equal(aliasState.data.states.find((state: { userId: number }) => state.userId === watchlistUser.id)?.seerrRequestId, 123);
 
   const mappingRoute = `/api/users/${watchlistUser.id}/seerr`;

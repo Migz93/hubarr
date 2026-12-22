@@ -1878,11 +1878,11 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     const latestByUser = new Map<number, SeerrRequestState>();
     for (const itemId of groupIds) {
       for (const state of db.listSeerrRequestStatesForItem(itemId, true)) {
+        if (tmdbIds.size && state.tmdbId != null && !tmdbIds.has(state.tmdbId)) continue;
         if (state.outcome === "skipped_missing_ids") {
           const item = selectedItems.get(state.userId)
             ?? db.getWatchlistItem(state.userId, plexItemId)
             ?? db.getWatchlistItem(state.userId, state.plexItemId);
-          // Filter stale skips before selecting the latest state per owner.
           if (item && extractTmdbId(item.guids ?? [])) continue;
         }
         const existing = latestByUser.get(state.userId);
