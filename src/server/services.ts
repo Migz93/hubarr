@@ -1262,10 +1262,10 @@ export class HubarrServices {
   private confirmedSeerrRequest(
     previous: SeerrRequestState | null, requester: number | null, tmdbId: number, requests: SeerrCheckResult["observedRequests"]
   ): SeerrRequestState | null {
-    return previous?.effectiveSeerrUserId && (!requester || requester === previous.effectiveSeerrUserId) &&
-      previous.tmdbId === tmdbId && previous.seerrRequestId != null && (requests === undefined ? previous.outcome === "created" : requests.some((request) =>
-        request.id === previous.seerrRequestId && (request.requestedBy?.id === previous.effectiveSeerrUserId ||
-          (request.requestedBy?.id == null && previous.outcome === "created")))) ? previous : null;
+    if (!previous?.effectiveSeerrUserId || previous.tmdbId !== tmdbId || previous.seerrRequestId == null) return null;
+    const createdProof = (!requester || requester === previous.effectiveSeerrUserId) && previous.outcome === "created";
+    return (requests === undefined ? createdProof : requests.some((request) => request.id === previous.seerrRequestId &&
+      (request.requestedBy?.id === previous.effectiveSeerrUserId || (request.requestedBy?.id == null && createdProof)))) ? previous : null;
   }
 
   private seerrRequestStateChanged(before: SeerrRequestState | null, after: SeerrRequestState): boolean {
@@ -3813,7 +3813,8 @@ export class HubarrServices {
       const currentAutoRequest = this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? this.db.getSeerrSettings().autoRequestEnabled;
       // Manual-only observations belong in History.
       const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
-      const confirmedRequest = this.confirmedSeerrRequest(previousState, requesterSeerrUserId, tmdbId, mediaInfo?.requests);
+      const confirmedRequest = evaluation.seerrRequestId && evaluation.seerrRequestId !== previousState?.seerrRequestId ? null :
+        this.confirmedSeerrRequest(previousState, requesterSeerrUserId, tmdbId, mediaInfo?.requests);
       const seerrRequestId = confirmedRequest?.seerrRequestId ?? evaluation.seerrRequestId;
       const attributed = seerrRequestId != null;
       const cacheObservation = attributed || currentAutoRequest;
@@ -4255,7 +4256,8 @@ export class HubarrServices {
       this.reconcileSeerrRequestObservations(earlierObservations, result.observedRequests);
     }
     const currentState = this.db.getSeerrRequestState(userId, plexItemId);
-    const confirmedRequest = result.outcome === "created" || result.outcome === "failed" ? null :
+    const confirmedRequest = result.outcome === "created" || result.outcome === "failed" ||
+      (result.seerrRequestId && result.seerrRequestId !== currentState?.seerrRequestId) ? null :
       this.confirmedSeerrRequest(currentState, requesterSeerrUserId, tmdbId, result.observedRequests);
     const seerrRequestId = confirmedRequest?.seerrRequestId ?? result.seerrRequestId;
     const attributed = seerrRequestId != null;

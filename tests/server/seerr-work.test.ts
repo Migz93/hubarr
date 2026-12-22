@@ -1755,6 +1755,11 @@ test("unresolved mapping preserves confirmed requests", async (t) => {
     assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.seerrRequestId ?? null, null);
     assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.effectiveSeerrUserId ?? null, null);
   }
+  db.upsertSeerrRequestState({ userId: user.id, plexItemId: item.plexItemId, tmdbId: 42, outcome: "created", seerrRequestId: 90, effectiveSeerrUserId: 501 });
+  db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: 502 });
+  mode = "available";
+  await service.triggerManualSeerrRequest(user.id, item.plexItemId);
+  assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.effectiveSeerrUserId, 501);
 });
 
 test("opting out before queued user work preserves previous confirmed requests", async (t) => {

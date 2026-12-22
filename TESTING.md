@@ -189,7 +189,7 @@ instance.
 | `tests/server/plex-user-discovery.test.ts` | Plex user discovery includes shared users resolved through the Community API and falls back to friends when the broader account list is unavailable |
 | `tests/server/rate-limit-logging.test.ts` | Pipelined warning races, one warning per client/window, independent clients and window reset |
 | `tests/server/rate-limit.test.ts` | Global and sign-in rate limiters: exempt paths aren't counted, the request past each limit gets a JSON 429, only failed sign-ins count, and one warning is logged per client per window |
-| `tests/server/seerr-work.test.ts` | Targeted Plex account import, request attribution, mapping and opt-out preferences, transient failure and retry handling, stale connection and media identity guards, alias availability, concurrent requests, and request-state reconciliation |
+| `tests/server/seerr-work.test.ts` | Seerr work respects user settings, skips unused credentials and preserves request state when a configured credential is unreadable, and stops after Seerr is disabled during a run |
 | `tests/server/shutdown.test.ts` | Scheduler stop and drain, rejected background work, parallel work tracking, repeated signals, active keep-alive connections, discarded outbound response sockets, and bounded drain failure |
 | `tests/server/watchlist-grouping.test.ts` | Watchlist grouping merges compatible GUID chains once and orders paginated results deterministically |
 

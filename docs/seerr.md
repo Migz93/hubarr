@@ -93,6 +93,8 @@ calls `POST /api/v1/user/import-from-plex` with only the verified Plex account I
 Seerr applies default permissions; Hubarr verifies the account before linking.
 Manual mappings and **No User Selected** take precedence. Failures are logged in
 Seerr Request Sync history and retried after checking for existing accounts.
+Regression coverage is in `tests/server/seerr-work.test.ts` and
+`tests/server/integration-connections.test.ts`.
 
 ### Per-user auto-request
 
