@@ -83,6 +83,10 @@ function seedAliceWithMissingItem(db: HubarrDatabase) {
   return user;
 }
 
+function linkAutomaticAccount(db: HubarrDatabase, userId: number, autoMatchedSeerrUserId: number) {
+  db.upsertSeerrUserLink({ userId, autoMatchedSeerrUserId });
+}
+
 function linkManualAccount(db: HubarrDatabase, userId: number, manualSeerrUserId: number) {
   db.upsertSeerrUserLink({ userId, manualSeerrUserId });
 }
@@ -461,7 +465,7 @@ test("import rechecks opt-outs after user lookup", async (t) => {
   const [user, bob] = seedEnabledAliceAndBob(db);
   db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
   db.upsertUserIdentifierAlias(bob.id, "12");
-  db.upsertSeerrUserLink({ userId: bob.id, autoMatchedSeerrUserId: 501 });
+  linkAutomaticAccount(db, bob.id, 501);
   db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: true });
   mockMissingMovie(t);
   t.mock.method(SeerrIntegration.prototype, "getUsers", async () => {
@@ -535,7 +539,7 @@ test("defer conflicts until Plex verifies identity", async (t) => {
   savePlexFixture(db);
   saveSeerrFixture(db);
   const user = seedAliceWithMissingItem(db);
-  db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 301 });
+  linkAutomaticAccount(db, user.id, 301);
 
   const resyncMappings = () => service.runSeerrRequestSync({
     mode: "all", triggeredBy: "settings", settingsRevision: db.getSeerrSettingsRevision()
@@ -642,7 +646,6 @@ test("queued import rechecks eligibility and reports attempt", async (t) => {
   await active;
   await correctedRefreshResult;
   linkManualAccount(db, alice.id, 501);
-
   db.upsertWatchlistItem(bob.id, manualTitle);
   started = Promise.withResolvers<void>();
   proceed = Promise.withResolvers<void>();
@@ -666,19 +669,23 @@ test("queued import rechecks eligibility and reports attempt", async (t) => {
   await active;
   await switchedResult;
 
-  db.updateSeerrSettings({ mappingRefreshRequired: false });
-  linkManualAccount(db, alice.id, 501);
-  started = Promise.withResolvers<void>();
-  proceed = Promise.withResolvers<void>();
-  active = blockQueue();
-  await started.promise;
-  db.updateSeerrSettings({ mappingRefreshRequired: true });
-  const pendingRefresh = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
-  const refreshResult = assert.rejects(pendingRefresh, /connection changed before the queued manual request/i);
-  db.updateSeerrSettings({ baseUrl: "http://another-seerr.test", mappingRefreshRequired: true });
-  proceed.resolve();
-  await active;
-  await refreshResult;
+  for (const changeConnection of [false, true]) {
+    db.updateSeerrSettings({ mappingRefreshRequired: false });
+    linkManualAccount(db, alice.id, 501);
+    started = Promise.withResolvers<void>();
+    proceed = Promise.withResolvers<void>();
+    active = blockQueue();
+    await started.promise;
+    db.updateSeerrSettings({ mappingRefreshRequired: true });
+    if (!changeConnection) linkManualAccount(db, bob.id, 502);
+    const pendingRefresh = service.triggerManualSeerrRequest(bob.id, manualTitle.plexItemId);
+    const result = assert.rejects(pendingRefresh, changeConnection ? /connection changed before the queued manual request/i : /mapping changed/i);
+    if (changeConnection) db.updateSeerrSettings({ baseUrl: "http://another-seerr.test", mappingRefreshRequired: true });
+    else linkManualAccount(db, bob.id, 503);
+    proceed.resolve();
+    await active;
+    await result;
+  }
   assert.equal(createRequest.mock.callCount(), 0);
 });
 
@@ -779,7 +786,7 @@ test("username changes invalidate stale reconciliation", async (t) => {
   savePlexFixture(db);
   saveSeerrFixture(db, { baseUrl: "http://new-seerr.test", autoImportPlexUsers: false, mappingRefreshRequired: true });
   const user = seedAliceWithMissingItem(db);
-  db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
+  linkAutomaticAccount(db, user.id, 501);
 
   await service.runSeerrRequestSync();
   assert.equal(db.getSeerrSettings().mappingRefreshRequired, false);
@@ -809,12 +816,12 @@ test("mapping refresh stops in-flight requests", async (t) => {
   const user = seedAliceWithMissingItem(db);
   mockAliceSeerrAccount(t, db);
   db.upsertUserIdentifierAlias(user.id, "11");
-  db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
+  linkAutomaticAccount(db, user.id, 501);
 
   await service.runSeerrRequestSync();
   assert.equal(createRequest.mock.callCount(), 0);
   db.updateSeerrSettings({ mappingRefreshRequired: false });
-  db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
+  linkAutomaticAccount(db, user.id, 501);
   await assert.rejects(service.triggerManualSeerrRequest(user.id, "movie-1"), /mapping or connection changed/);
   assert.equal(createRequest.mock.callCount(), 0);
   clearManual = true;
@@ -854,7 +861,7 @@ test("manual request refreshes legacy service links", async (t) => {
   const [user] = db.listUsers();
   db.updateUser(user.id, { enabled: true });
   db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
-  db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 506 });
+  linkAutomaticAccount(db, user.id, 506);
   assert.equal(db.getSeerrSettings().mappingRefreshRequired, true);
 
   const result = await service.triggerManualSeerrRequest(user.id, "movie-1");
@@ -896,7 +903,7 @@ test("mapping reconciliation clears obsolete unlinked state", async (t) => {
   db.upsertSeerrUserLink({ userId: user.id, manualSeerrUserId: null });
   accounts = [seerrAccount(501, "bob", 12)];
   assert.equal((await service.triggerManualSeerrRequest(user.id, "movie-1")).outcome, "failed");
-  db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
+  linkAutomaticAccount(db, user.id, 501);
   db.updateSeerrSettings({ autoRequestEnabled: true });
   await service.runSeerrRequestSync();
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, null);
@@ -966,7 +973,7 @@ test("manual-only requests retry account verification", async (t) => {
   savePlexFixture(db);
   saveSeerrFixture(db, { autoRequestEnabled: false, mappingRefreshRequired: true });
   const user = seedAliceWithMissingItem(db);
-  db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
+  linkAutomaticAccount(db, user.id, 501);
   await service.runSeerrRequestSync();
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, null);
 
@@ -1820,7 +1827,7 @@ test("newly linked owner retains correct attribution", async (t) => {
   saveSeerrFixture(db);
   const [user, bob] = seedEnabledAliceAndBob(db);
   db.upsertUserIdentifierAlias(bob.id, "12");
-  db.upsertSeerrUserLink({ userId: bob.id, autoMatchedSeerrUserId: 501 });
+  linkAutomaticAccount(db, bob.id, 501);
   db.upsertWatchlistItem(user.id, missingItem("movie-1", "A existing"));
   db.upsertWatchlistItem(user.id, missingItem("movie-2", "Z missing"));
   const remoteUsers: Awaited<ReturnType<SeerrIntegration["getUsers"]>> = [];
@@ -1881,7 +1888,7 @@ test("upgrading policy 2 invalidates username-only automatic mappings", async (t
     raw.prepare("UPDATE settings SET value = json_set(value, '$.mappingPolicyVersion', 2) WHERE key = 'seerr'").run();
     const user = seedEnabledAlice(db, "alice-uuid");
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
-    db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
+    linkAutomaticAccount(db, user.id, 501);
     t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
       seerrAccount(501, "alice")
     ]);

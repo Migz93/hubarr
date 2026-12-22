@@ -232,8 +232,9 @@ function rowToRequestState(row: SeerrRequestStateRow): SeerrRequestState {
 
 function seerrMediaTypeSql(plexItemIdSql: string): string {
   return `COALESCE(
+    (SELECT CASE COUNT(DISTINCT type) WHEN 1 THEN MIN(type) WHEN 0 THEN NULL ELSE 'ambiguous' END
+      FROM watchlist_cache WHERE lower(plex_item_id) = lower(${plexItemIdSql})),
     (SELECT media_type FROM media_items WHERE canonical_plex_item_id = lower(${plexItemIdSql})),
-    (SELECT type FROM watchlist_cache WHERE lower(plex_item_id) = lower(${plexItemIdSql}) LIMIT 1),
     (SELECT mi.media_type
      FROM media_item_identifiers mii
      JOIN media_items mi ON mi.id = mii.media_item_id
@@ -284,7 +285,8 @@ function compatibleSeerrTmdbIds(targetIdSql: string, stateIdSql: string, stateTm
 }
 
 function compatibleSeerrMediaTypes(targetIdSql: string, stateIdSql: string): string {
-  return `COALESCE(${seerrMediaTypeSql(targetIdSql)} = ${seerrMediaTypeSql(stateIdSql)}, 1)`;
+  return `(SELECT CASE WHEN target_type = 'ambiguous' OR state_type = 'ambiguous' THEN 0 ELSE COALESCE(target_type = state_type, 1) END
+    FROM (SELECT ${seerrMediaTypeSql(targetIdSql)} AS target_type, ${seerrMediaTypeSql(stateIdSql)} AS state_type))`;
 }
 
 function findEquivalentSeerrRequestStateId(

@@ -4151,10 +4151,12 @@ export class HubarrServices {
     }
 
     if (seerrSettings.mappingRefreshRequired) {
+      const selection = this.db.getSeerrUserLink(userId)?.manualSeerrUserId ?? null;
       await this.enqueueSeerrRequestSync({ mode: "mappings", triggeredBy: "manual", settingsRevision: revision, plexRevision });
       if (revision !== this.db.getSeerrSettingsRevision() || plexRevision !== this.db.getPlexSettingsRevision()) {
         throw new Error("Integration connection changed during the queued manual request. Retry using the current connection.");
       }
+      if ((this.db.getSeerrUserLink(userId)?.manualSeerrUserId ?? null) !== selection) throw new Error("Seerr mapping changed. Retry the request.");
       seerrSettings = this.getConfiguredSeerrSettings();
       if (!seerrSettings || seerrSettings.mappingRefreshRequired) {
         throw new Error("Seerr user mappings are being refreshed. Retry after the Seerr request sync finishes.");

@@ -315,6 +315,11 @@ test("same Plex ID owners expose conflicting identities for the manual request g
     assert.deepEqual(new Set(recent.users.map((user) => user.tmdbId)), new Set([42, 99]));
     assert.deepEqual(db.listSeerrRequestStatesForItem(item.plexItemId), []);
     assert.equal(db.listSeerrRequestedPlexItemIds([item.plexItemId]).size, 0);
+    db.upsertWatchlistItem(bob.id, { ...item, type: "show" });
+    db.deleteWatchlistItem(bob.id, item.plexItemId);
+    db.upsertWatchlistItem(bob.id, { ...item, plexItemId: "show-42", type: "show" });
+    db.upsertSeerrRequestState({ userId: bob.id, plexItemId: "show-42", tmdbId: 42, outcome: "created", seerrRequestId: 93 });
+    assert.equal(db.listSeerrRequestedPlexItemIds([item.plexItemId]).size, 0);
   } finally {
     cleanup();
   }
