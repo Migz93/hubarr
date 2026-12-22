@@ -3691,7 +3691,8 @@ export class HubarrServices {
         // Recheck preferences before import.
         const latestSettings = this.db.getSeerrSettings();
         if (!latestSettings.autoImportPlexUsers ||
-            !(this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? latestSettings.autoRequestEnabled)) return;
+            !(this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? latestSettings.autoRequestEnabled) ||
+            !this.isCurrentMissingSeerrItem(friend.id, item, false)) return;
         await seerr.importPlexUser(plexId);
 
         // Verify the imported identity against the refreshed user list.
@@ -3808,7 +3809,7 @@ export class HubarrServices {
     const recordExisting = (item: WatchlistItem, tmdbId: number, evaluation: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>, mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>>) => {
       if (!statusOwnerCurrent()) return;
       const currentAutoRequest = this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? this.db.getSeerrSettings().autoRequestEnabled;
-      // Manual-only unlinked observations belong in History, not request state.
+      // Manual-only observations belong in History.
       const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
       const confirmedRequest = this.confirmedSeerrRequest(previousState, requesterSeerrUserId, tmdbId, mediaInfo?.requests);
       const seerrRequestId = confirmedRequest?.seerrRequestId ?? evaluation.seerrRequestId;
@@ -4163,7 +4164,6 @@ export class HubarrServices {
     }
 
     if (seerrSettings.mappingRefreshRequired) {
-      // Reconcile mappings before manual requests.
       await this.enqueueSeerrRequestSync({ mode: "mappings", triggeredBy: "manual", settingsRevision: revision, plexRevision });
       if (revision !== this.db.getSeerrSettingsRevision() || plexRevision !== this.db.getPlexSettingsRevision()) {
         throw new Error("Integration connection changed during the queued manual request. Retry using the current connection.");
@@ -4194,7 +4194,10 @@ export class HubarrServices {
     }
 
     if (!link?.effectiveSeerrUserId) {
-      // Queued resolution records the import or mapping attempt in History.
+      if (seerrSettings.autoImportPlexUsers && (link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled) &&
+          this.db.hasAvailableWatchlistAlias(userId, item, false)) {
+        throw new Error("This item is already available in Plex. No request submitted.");
+      }
       const runId = await this.enqueueSeerrRequestSync({
         mode: "item", userId, plexItemId, mediaType: item.type, tmdbId, triggeredBy: "manual",
         settingsRevision: revision, plexRevision

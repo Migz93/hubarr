@@ -2018,6 +2018,8 @@ test("available Plex aliases prevent duplicate requests and imports", async (t) 
   db.clearMatchedRatingKeyByValue("456");
   db.upsertWatchlistItem(other.id, { ...trackedAlias, matchedRatingKey: "789" });
   assert.equal(db.hasAvailableWatchlistAlias(user.id, item, false), true);
+  await assert.rejects(service.triggerManualSeerrRequest(user.id, item.plexItemId), /already available in Plex/);
+  assert.equal(imported.mock.callCount(), 0);
   db.clearMatchedRatingKeyByValue("789");
   assert.equal(db.hasAvailableWatchlistAlias(user.id, item), false);
   db.upsertWatchlistItem(user.id, { ...item, plexItemId: "available-alias", guids: ["imdb://tt123"], matchedRatingKey: "456" });
