@@ -1263,7 +1263,7 @@ export class HubarrServices {
     previous: SeerrRequestState | null, requester: number | null, tmdbId: number, requests: SeerrCheckResult["observedRequests"]
   ): SeerrRequestState | null {
     return previous?.effectiveSeerrUserId && (!requester || requester === previous.effectiveSeerrUserId) &&
-      previous.tmdbId === tmdbId && previous.seerrRequestId != null && (requests === undefined || requests.some((request) =>
+      previous.tmdbId === tmdbId && previous.seerrRequestId != null && (requests === undefined ? previous.outcome === "created" : requests.some((request) =>
         request.id === previous.seerrRequestId && (request.requestedBy?.id === previous.effectiveSeerrUserId ||
           (request.requestedBy?.id == null && previous.outcome === "created")))) ? previous : null;
   }

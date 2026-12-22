@@ -835,7 +835,6 @@ test("manual request refreshes legacy service links", async (t) => {
   });
 
   savePlexFixture(db);
-  // Old data lacks the internal mapping refresh field.
   db.saveSeerrSettings({
     enabled: true, baseUrl: "http://seerr.test", apiKey: "fixture-key",
     autoRequestEnabled: true, autoImportPlexUsers: true, useServiceAccount: false, serviceAccountSeerrUserId: null
@@ -1043,7 +1042,6 @@ test("accepted manual request survives availability changes", async (t) => {
   db.upsertWatchlistItem(user.id, item);
 
   const createRequest = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => {
-    // A submitted request still belongs to this instance.
     db.upsertWatchlistItem(user.id, { ...item, matchedRatingKey: "rating-key" });
     db.updateSeerrSettings({ autoRequestEnabled: false });
     return { id: 42, media: { id: 600 } };
@@ -1100,7 +1098,6 @@ test("recheck Seerr before importing after identity lookup", async (t) => {
     requested ? { id: 8, status: 2, requests: [{ id: 90, requestedBy: { id: 501 } }] } : null
   );
   t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => {
-    // Another owner requests during mapping.
     requested = true;
     return "11";
   });
@@ -1228,7 +1225,6 @@ test("replacement Seerr instance requires manual mapping confirmation", async (t
   mockMissingMovie(t);
   t.mock.method(PlexIntegration.prototype, "findSeerrPlexAccountId", async () => "12");
   t.mock.method(SeerrIntegration.prototype, "importPlexUser", async () => {
-    // Seerr reuses the manual ID for Bob.
     users.push(seerrAccount(5, "bob", 12));
   });
   const requested: Array<{ tmdbId: number; requester: number }> = [];
@@ -1747,12 +1743,15 @@ test("unresolved mapping preserves confirmed requests", async (t) => {
   assert.equal(state?.effectiveSeerrUserId, 501);
   assert.equal(state?.executionSeerrUserId, 502);
   assert.ok(db.listSeerrRequestedPlexItemIds([item.plexItemId]).has(item.plexItemId));
-  mode = "no-requester";
-  db.upsertSeerrRequestState({ userId: user.id, plexItemId: item.plexItemId, tmdbId: 42, outcome: "already_requested", seerrRequestId: 90, effectiveSeerrUserId: 501 });
   db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: true });
-  await service.runSeerrRequestSync();
-  assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.seerrRequestId, null);
-  assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.effectiveSeerrUserId, null);
+  for (const check of ["no-requester", "omitted", "manual"] as const) {
+    mode = check === "manual" ? "omitted" : check;
+    db.upsertSeerrRequestState({ userId: user.id, plexItemId: item.plexItemId, tmdbId: 42, outcome: "already_requested", seerrRequestId: 90, effectiveSeerrUserId: 501 });
+    if (check === "manual") await service.triggerManualSeerrRequest(user.id, item.plexItemId);
+    else await service.runSeerrRequestSync();
+    assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.seerrRequestId, null);
+    assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.effectiveSeerrUserId, null);
+  }
 });
 
 test("opting out before queued user work preserves previous confirmed requests", async (t) => {
