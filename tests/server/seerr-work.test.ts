@@ -1269,7 +1269,7 @@ test("replacement Seerr instance requires manual mapping confirmation", async (t
 
 test("malformed user pages prevent targeted import", async (t) => {
   const { db, service } = createSeerrFixture(t);
-  let mode: "invalid-first" | "invalid-later" | "changed-pagination" | "invalid-plex-id" | "complete" = "invalid-first";
+  let mode: "invalid-first" | "invalid-later" | "changed-pagination" | "invalid-plex-id" | "duplicate-plex-id" | "complete" = "invalid-first";
   let imported = false;
   mockPlexAccount(t);
   t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL) => {
@@ -1277,6 +1277,7 @@ test("malformed user pages prevent targeted import", async (t) => {
     if (url.pathname === "/api/v1/movie/1") return Response.json({ id: 1 });
     assert.equal(url.pathname, "/api/v1/user");
     if (mode === "invalid-first") return Response.json({ error: "Incomplete list" });
+    if (mode === "duplicate-plex-id") return Response.json({ results: [seerrAccount(500, "alice", 11), seerrAccount(501, "other", 11)] });
     if (mode === "invalid-plex-id") return Response.json({ results: [{ id: 500, plexId: "11x" }] });
     if (mode === "invalid-later" || mode === "changed-pagination") {
       if (url.searchParams.get("skip") === "0") return Response.json({
@@ -1311,7 +1312,12 @@ test("malformed user pages prevent targeted import", async (t) => {
   mode = "invalid-plex-id";
   await service.runSeerrRequestSync();
   assert.deepEqual(imports, []);
-  assert.match(db.getSeerrRequestState(user.id, "movie-1")?.lastError ?? "", /invalid or duplicate Plex account identity/);
+  assert.match(db.getSeerrRequestState(user.id, "movie-1")?.lastError ?? "", /invalid Plex account identity/);
+  mode = "duplicate-plex-id";
+  await service.runSeerrRequestSync();
+  assert.deepEqual(imports, []);
+  assert.deepEqual(requests, []);
+  assert.equal((await new SeerrIntegration({ baseUrl: "http://seerr.test", apiKey: "fixture-key" }, createCapturingLogger().logger).getUsers()).length, 2);
   mode = "complete";
   await service.runSeerrRequestSync();
   assert.deepEqual(imports, ["11"]);
@@ -1671,6 +1677,14 @@ test("removed owners cannot block other requests", (t) => {
   const seedObservation = () => db.upsertSeerrRequestState({
     userId: alice.id, plexItemId: item.plexItemId, tmdbId: 1, outcome: "already_requested"
   });
+  db.upsertWatchlistItem(alice.id, item);
+  db.upsertSeerrRequestState({ userId: alice.id, plexItemId: item.plexItemId, outcome: "already_available", effectiveSeerrUserId: 501 });
+  db.upsertSeerrUserLink({ userId: alice.id, autoRequestEnabledOverride: false });
+  assert.equal(db.getSeerrRequestState(alice.id, item.plexItemId), null);
+  saveSeerrFixture(db);
+  db.upsertSeerrRequestState({ userId: bob.id, plexItemId: item.plexItemId, outcome: "added_directly", effectiveSeerrUserId: 502 });
+  db.updateSeerrSettings({ autoRequestEnabled: false });
+  assert.equal(db.getSeerrRequestState(bob.id, item.plexItemId), null);
   for (const remove of [
     () => db.deleteWatchlistItem(alice.id, item.plexItemId),
     () => db.replaceWatchlistItems(alice.id, []),

@@ -3671,8 +3671,9 @@ export class HubarrServices {
       this.db.upsertUserIdentifierAlias(friend.id, plexId);
       match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
       if (!match) {
-        if (existingUsers.some((user) => user.plexId == null && user.plexUsername?.trim().toLowerCase() === friend.username.trim().toLowerCase())) {
-          throw new Error("Seerr account has no verified Plex ID. Select a manual mapping.");
+        if (existingUsers.some((user) => user.plexId === Number(plexId) ||
+          (user.plexId == null && user.plexUsername?.trim().toLowerCase() === friend.username.trim().toLowerCase()))) {
+          throw new Error("Seerr account identity is ambiguous or unverified. Select a manual mapping.");
         }
         if (!autoImportEnabled || !canResolve()) return;
         const currentSettings = this.db.getSeerrSettings();

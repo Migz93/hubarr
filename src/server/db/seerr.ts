@@ -113,8 +113,7 @@ export function upsertSeerrUserLink(db: Database.Database, input: UpsertSeerrUse
 
   const { autoRequestEnabled: globalAutoRequestEnabled } = getSeerrSettings(db);
   const autoRequestEnabled = autoRequestEnabledOverride ?? globalAutoRequestEnabled;
-  if ((manual === NO_SEERR_USER_SELECTED && existing?.manualSeerrUserId !== manual) ||
-      (!autoRequestEnabled && (existing?.autoRequestEnabled ?? globalAutoRequestEnabled))) {
+  if (manual === NO_SEERR_USER_SELECTED || !autoRequestEnabled) {
     clearUnlinkedTerminalObservationsForUser(db, input.userId);
   }
   return {
@@ -163,7 +162,7 @@ const SEERR_PRESENT_OUTCOMES = ["created", "already_requested", "already_availab
 export function clearUnlinkedTerminalObservationsForUser(db: Database.Database, userId: number): void {
   db.prepare(`
     DELETE FROM seerr_request_state
-    WHERE user_id = ? AND effective_seerr_user_id IS NULL
+    WHERE user_id = ? AND (effective_seerr_user_id IS NULL OR seerr_request_id IS NULL)
       AND outcome IN ('already_requested', 'already_available', 'added_directly')
   `).run(userId);
 }
@@ -171,7 +170,7 @@ export function clearUnlinkedTerminalObservationsForUser(db: Database.Database, 
 export function clearUnlinkedTerminalObservationsForGlobalDisable(db: Database.Database): void {
   db.prepare(`
     DELETE FROM seerr_request_state
-    WHERE effective_seerr_user_id IS NULL
+    WHERE (effective_seerr_user_id IS NULL OR seerr_request_id IS NULL)
       AND outcome IN ('already_requested', 'already_available', 'added_directly')
       AND user_id NOT IN (SELECT user_id FROM seerr_user_links WHERE auto_request_enabled = 1)
   `).run();
@@ -180,7 +179,7 @@ export function clearUnlinkedTerminalObservationsForGlobalDisable(db: Database.D
 export function clearUntrackedSeerrObservations(db: Database.Database, userId: number): void {
   db.prepare(`
     DELETE FROM seerr_request_state
-    WHERE user_id = ? AND effective_seerr_user_id IS NULL
+    WHERE user_id = ? AND (effective_seerr_user_id IS NULL OR seerr_request_id IS NULL)
       AND outcome IN ('already_requested', 'already_available', 'added_directly')
       AND NOT EXISTS (
         SELECT 1 FROM watchlist_cache w
@@ -246,7 +245,7 @@ function seerrMediaTypeSql(plexItemIdSql: string): string {
 
 // Keep attributed history; stale unlinked observations are invalid.
 const currentObservationSql = `(
-  s.effective_seerr_user_id IS NOT NULL
+  (s.effective_seerr_user_id IS NOT NULL AND s.seerr_request_id IS NOT NULL)
   OR s.outcome IS NULL
   OR s.outcome NOT IN ('already_requested', 'already_available', 'added_directly')
   OR EXISTS (

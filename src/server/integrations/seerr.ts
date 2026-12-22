@@ -199,7 +199,6 @@ export class SeerrIntegration {
   async getUsers(take = 100, skip = 0): Promise<SeerrUser[]> {
     const users: SeerrUser[] = [];
     const seenIds = new Set<number>();
-    const seenPlexIds = new Set<number>();
     const appendPage = (data: SeerrUsersListResponse) => {
       if (!Array.isArray(data?.results)) throw new Error("Seerr returned an invalid user list.");
       for (const user of data.results) {
@@ -211,10 +210,9 @@ export class SeerrIntegration {
         const plexId = rawPlexId == null ? null :
           (typeof rawPlexId === "string" && /^[1-9][0-9]*$/.test(rawPlexId) ? Number(rawPlexId) : rawPlexId);
         if (plexId !== null) {
-          if (typeof plexId !== "number" || !Number.isSafeInteger(plexId) || plexId <= 0 || seenPlexIds.has(plexId)) {
-            throw new Error("Seerr returned an invalid or duplicate Plex account identity.");
+          if (typeof plexId !== "number" || !Number.isSafeInteger(plexId) || plexId <= 0) {
+            throw new Error("Seerr returned an invalid Plex account identity.");
           }
-          seenPlexIds.add(plexId);
         }
         users.push({
           id: user.id,
@@ -253,9 +251,8 @@ export class SeerrIntegration {
   static autoMatchUser(seerrUsers: SeerrUser[], plexId: string | null): SeerrUser | null {
     const numericId = Number(plexId);
     if (!Number.isSafeInteger(numericId) || numericId <= 0) return null;
-    const matches = seerrUsers.filter((user) => user.plexId === numericId &&
-      user.email.trim().toLowerCase() !== SEERR_SERVICE_ACCOUNT_EMAIL);
-    return matches.length === 1 ? matches[0] : null;
+    const matches = seerrUsers.filter((user) => user.plexId === numericId);
+    return matches.length === 1 && matches[0].email.trim().toLowerCase() !== SEERR_SERVICE_ACCOUNT_EMAIL ? matches[0] : null;
   }
 
   async importPlexUser(plexId: string): Promise<void> {
