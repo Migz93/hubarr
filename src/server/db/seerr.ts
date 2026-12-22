@@ -516,6 +516,7 @@ export function listSeerrRequestedPlexItemIds(
         AND ${compatibleSeerrMediaTypes("ii.plex_item_id", "s.plex_item_id")}
         AND (
           lower(s.plex_item_id) = ii.plex_item_id
+          OR s.tmdb_id = ${knownTmdbIdSql("ii.plex_item_id")}
           OR lower(s.plex_item_id) IN (
             SELECT ti.identifier_value
             FROM target_identifiers ti

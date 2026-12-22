@@ -489,7 +489,9 @@ export function getWatchlistGrouped(
   const seerrRequestedItemIds = listSeerrRequestedPlexItemIds(db, itemRows.map((row) => row.plexItemId));
   const allItems = buildMergedWatchlistGroups(itemRows);
   for (const item of allItems) {
-    item.seerrRequested = Array.from(item.memberItemIds).some((memberItemId) =>
+    const known = [...item.userItemIds.values()].filter((alias) => alias.tmdbId != null);
+    const ids = known.length ? known.map((alias) => alias.plexItemId) : [...item.memberItemIds];
+    item.seerrRequested = ids.some((memberItemId) =>
       seerrRequestedItemIds.has(memberItemId.trim().toLowerCase())
     );
   }

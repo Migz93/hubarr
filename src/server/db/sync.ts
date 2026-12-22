@@ -297,7 +297,9 @@ export function buildDashboard(db: Database.Database): DashboardResponse {
 
     if (source.addedAt > target.addedAt) target.addedAt = source.addedAt;
     target.plexAvailable = target.plexAvailable || source.plexAvailable;
-    target.seerrRequested = target.seerrRequested || source.seerrRequested;
+    const known = target.users.filter((user) => user.tmdbId != null);
+    target.seerrRequested = known.length ? known.some((user) => seerrRequestedItemIds.has(user.plexItemId.trim().toLowerCase()))
+      : target.seerrRequested || source.seerrRequested;
     grouped.delete(sourceId);
   }
 

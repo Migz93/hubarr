@@ -279,11 +279,14 @@ test("grouped views do not merge conflicting known TMDB IDs through a shared GUI
         guids: [...guids], discoverKey: id, source: "graphql", addedAt: "2026-04-12T10:00:00.000Z", matchedRatingKey: null
       });
     }
+    db.upsertSeerrRequestState({ userId: alice.id, plexItemId: "movie-b", tmdbId: 123, outcome: "created", seerrRequestId: 90, effectiveSeerrUserId: 501 });
     const watchlist = db.getWatchlistGrouped({ page: 1, pageSize: 20 });
     assert.equal(watchlist.items.length, 2);
+    assert.ok(watchlist.items.every((item) => !item.seerrRequested));
     assert.deepEqual(new Set(watchlist.items.map((item) => item.users[0].tmdbId)), new Set([42, 99]));
     const dashboard = db.buildDashboard();
     assert.equal(dashboard.recentlyAdded.length, 2);
+    assert.ok(dashboard.recentlyAdded.every((item) => !item.seerrRequested));
     assert.deepEqual(new Set(dashboard.recentlyAdded.map((item) => item.users[0].tmdbId)), new Set([42, 99]));
   } finally {
     cleanup();

@@ -62,10 +62,9 @@ Each Hubarr user can be linked to a Seerr user. The link is stored in
 
 ### Automatic matching
 
-Automatic matching requires the same verified numeric Plex account ID in Hubarr
-and Seerr. Accounts without a numeric Plex ID require manual mapping. Hubarr
-refreshes legacy mappings, clears unverified cached observations on upgrade,
-and excludes the service account.
+Automatic matching requires a unique verified numeric Plex ID in Seerr.
+Otherwise select a manual mapping. Upgrades refresh links and clear unverified
+observations. The service account is excluded.
 
 ### Manual override
 
@@ -87,12 +86,11 @@ instead of waiting for the next Seerr request sync to refresh the cached state.
 
 ### Automatic Plex user import
 
-Enable **Automatically Import Plex Users** in Settings → Seerr. For an unmapped
-owner with automatic requests enabled and a requestable missing title, Hubarr
-calls `POST /api/v1/user/import-from-plex` with only the verified Plex account ID.
-Seerr applies default permissions; Hubarr verifies the account before linking.
-Manual mappings and **No User Selected** take precedence. Failures are logged in
-Seerr Request Sync history and retried after checking for existing accounts.
+Enable **Automatically Import Plex Users** in Settings → Seerr. An unmapped
+owner with automatic requests enabled and a requestable title is imported via
+`POST /api/v1/user/import-from-plex` using just their verified ID. Hubarr verifies
+the imported account. Manual mappings and opt-outs take precedence. Failures
+appear in Seerr Request Sync history and retries check existing accounts.
 Regression coverage is in `tests/server/seerr-work.test.ts` and
 `tests/server/integration-connections.test.ts`.
 
@@ -127,9 +125,8 @@ The job can run with three scopes:
 | `user` | Manual user sync | Checks the synced user only |
 | `items` | RSS sync | Checks only newly processed missing RSS items for the affected user |
 
-Request sync checks tracked users with automatic requests enabled, including
-existing account matching when imports are disabled. Connection changes trigger
-mapping refresh before requests.
+Request sync checks tracked users with automatic requests enabled. Existing
+accounts can match with imports off; connection changes refresh mappings.
 
 `processSeerrRequestsForUser(friend, missingItems, runId)` is called by the
 Seerr job after the watchlist/RSS source has persisted the missing items. Seerr
@@ -154,10 +151,9 @@ Request sync refreshes cached Seerr state for eligible users as it processes mis
 
 The Watchlists and Dashboard item modals show per-user Seerr badges. A **Request**
 or **Retry** button calls `POST /api/watchlists/request`, which invokes
-`checkAndRequest()` for linked users. Unlinked users use the queued mapping flow
-unless explicitly opted out. Existing accounts can be verified manually even
-with automatic requests off; imports require both automatic requests and the
-import setting. Queued attempts appear in History.
+`checkAndRequest()` for linked users. Unlinked users use queued matching unless
+opted out. Import requires both automatic requests and the import setting.
+Queued attempts appear in History.
 
 ---
 
@@ -216,10 +212,9 @@ work together to control attribution:
 - **`X-Api-Key`** — always the master key, authenticates the call
 - **`X-API-User`** — when set, tells Seerr to act as that user for "Modified By"
 
-With the service account enabled, the `userId` field in the `POST /request`
-body identifies the watchlist owner. When the watchlist owner executes their
-own request, Seerr infers the requester from `X-API-User`. This allows ordinary
-users to request media without requiring permission to change the request owner.
+With a service account, `POST /request` contains the owner in `userId`.
+Otherwise Seerr infers the requester from `X-API-User`, allowing ordinary users
+to request media without changing the request owner.
 
 | Mode | X-API-User | Requested By | Modified By |
 |---|---|---|---|
