@@ -1779,21 +1779,21 @@ test("manual-only successful unattributed retry clears an obsolete failure", asy
   assert.equal(db.getSeerrRequestState(user.id, "movie-1"), null);
 });
 
-test("upgrading the mapping policy refreshes legacy local-only automatic mappings", async (t) => {
+test("upgrading policy 2 invalidates username-only automatic mappings", async (t) => {
   const { db, dataDir, cleanup } = createTestDatabase();
   const service = createSeerrService(db);
   const raw = new Database(path.join(dataDir, "hubarr.db"));
   try {
     saveSeerrFixture(db, { autoImportPlexUsers: false });
-    raw.prepare("UPDATE settings SET value = json_remove(value, '$.mappingPolicyVersion') WHERE key = 'seerr'").run();
+    raw.prepare("UPDATE settings SET value = json_set(value, '$.mappingPolicyVersion', 2) WHERE key = 'seerr'").run();
     const user = seedEnabledAlice(db, "alice-uuid");
     db.upsertWatchlistItem(user.id, missingItem("movie-1", "Missing"));
     db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: 501 });
     t.mock.method(SeerrIntegration.prototype, "getUsers", async () => [
-      { id: 501, plexUsername: null, plexId: null, username: "alice", displayName: null, email: "" }
+      seerrAccount(501, "alice")
     ]);
     mockMissingMovie(t);
-    const created = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => assert.fail("Local username must not receive request"));
+    const created = t.mock.method(SeerrIntegration.prototype, "createRequest", async () => assert.fail("Unverified username must not receive request"));
     assert.equal(db.getSeerrSettings().mappingRefreshRequired, true);
     const revision = db.getSeerrSettingsRevision();
     await service.runSeerrRequestSync();
