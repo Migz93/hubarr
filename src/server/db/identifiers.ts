@@ -40,6 +40,15 @@ export function upsertUserIdentifierAlias(
   `).run(userId, identifierType ?? inferUserIdentifierType(normalizedValue), normalizedValue);
 }
 
+export function getUserPlexNumericId(db: Database.Database, userId: number): string | null {
+  const aliases = db.prepare(`
+    SELECT identifier_value AS id
+    FROM user_identifier_aliases
+    WHERE user_id = ? AND identifier_type = 'plex_numeric'
+  `).all(userId) as Array<{ id: string }>;
+  return aliases.length === 1 ? aliases[0].id : null;
+}
+
 export function upsertMediaItemIdentifiers(
   db: Database.Database,
   item: Pick<WatchlistItem, "plexItemId" | "type" | "guids" | "discoverKey">
@@ -47,6 +56,10 @@ export function upsertMediaItemIdentifiers(
   const canonicalPlexItemId = normalizeIdentifierValue(item.plexItemId);
   if (!canonicalPlexItemId) return;
 
+  // Changing media type invalidates earlier requests across owners.
+  if (db.prepare("SELECT 1 FROM media_items WHERE canonical_plex_item_id = ? AND media_type <> ?").get(canonicalPlexItemId, item.type)) {
+    db.prepare("DELETE FROM seerr_request_state WHERE lower(plex_item_id) = ?").run(canonicalPlexItemId);
+  }
   const mediaItem = db.prepare(`
     INSERT INTO media_items (canonical_plex_item_id, media_type)
     VALUES (?, ?)
@@ -223,6 +236,12 @@ export function batchUpsertMediaItemIdentifiers(
       FROM temp_media_item_seed
     `).run();
 
+    db.prepare(`DELETE FROM seerr_request_state
+      WHERE lower(plex_item_id) IN (
+        SELECT mi.canonical_plex_item_id FROM media_items mi
+        JOIN temp_media_item_seed seed ON seed.canonical_plex_item_id = mi.canonical_plex_item_id
+        WHERE mi.media_type <> seed.media_type
+      )`).run();
     db.prepare(`
       UPDATE media_items
       SET media_type = (

@@ -1076,12 +1076,14 @@ function SeerrTab({
     baseUrl: string;
     apiKey: string;
     autoRequestEnabled: boolean;
+    autoImportPlexUsers: boolean;
     useServiceAccount: boolean;
   }>({
     enabled: settings.seerr.enabled,
     baseUrl: settings.seerr.baseUrl,
     apiKey: "",
     autoRequestEnabled: settings.seerr.autoRequestEnabled,
+    autoImportPlexUsers: settings.seerr.autoImportPlexUsers,
     useServiceAccount: settings.seerr.useServiceAccount
   });
   const [saving, setSaving] = useState(false);
@@ -1097,6 +1099,7 @@ function SeerrTab({
       baseUrl: settings.seerr.baseUrl,
       apiKey: "",
       autoRequestEnabled: settings.seerr.autoRequestEnabled,
+      autoImportPlexUsers: settings.seerr.autoImportPlexUsers,
       useServiceAccount: settings.seerr.useServiceAccount
     });
     setApiKeyTouched(false);
@@ -1107,12 +1110,12 @@ function SeerrTab({
     setError(null);
     setSuccess(false);
     try {
-      const patch: Record<string, unknown> = {
-        enabled: form.enabled,
-        baseUrl: form.baseUrl,
-        autoRequestEnabled: form.autoRequestEnabled,
-        useServiceAccount: form.useServiceAccount
-      };
+      const patch: Record<string, unknown> = { connectionId: settings.seerr.connectionId };
+      // Send only explicit changes to avoid restoring stale preferences.
+      for (const key of ["enabled", "baseUrl", "autoRequestEnabled", "autoImportPlexUsers", "useServiceAccount"] as const) {
+        if (form[key] !== settings.seerr[key]) patch[key] = form[key];
+      }
+      if (form.useServiceAccount) patch.reconcileServiceAccount = true;
       if (form.apiKey) patch["apiKey"] = form.apiKey;
       await apiPatch<SeerrSettingsView>("/api/settings/seerr", patch);
       setSuccess(true);
@@ -1130,7 +1133,7 @@ function SeerrTab({
     setTesting(true);
     setTestResult(null);
     try {
-      const payload: Record<string, string> = { baseUrl: form.baseUrl };
+      const payload: Record<string, string | null> = { baseUrl: form.baseUrl, connectionId: settings.seerr.connectionId };
       if (form.apiKey) payload["apiKey"] = form.apiKey;
       const result = await apiPost<{ ok: boolean; version?: string; userCount?: number; error?: string }>(
         "/api/settings/seerr/test",
@@ -1203,6 +1206,13 @@ function SeerrTab({
             hint="When enabled Hubarr creates a request in Seerr for missing watchlist items that are not already in Seerr."
             checked={form.autoRequestEnabled}
             onChange={(v) => setForm((f) => ({ ...f, autoRequestEnabled: v }))}
+          />
+
+          <SettingsToggle
+            label="Automatically Import Plex Users"
+            hint="When an eligible watchlist owner needs a request, Hubarr imports their Plex account into Seerr if no matching user exists. Seerr applies its default user permissions."
+            checked={form.autoImportPlexUsers}
+            onChange={(v) => setForm((f) => ({ ...f, autoImportPlexUsers: v }))}
           />
 
           <SettingsToggle

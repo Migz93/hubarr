@@ -14,13 +14,15 @@ import type {
   SessionUser,
   SetupStatusResponse,
   UserRecord,
+  SeerrRequestState,
+  WatchlistItem,
   VisibilityConfig
 } from "../shared/types.js";
 import { createSessionId } from "./auth.js";
 import { LOG_LEVELS, type LogLevel, type RuntimeConfig } from "./config.js";
 import { HubarrDatabase } from "./db/index.js";
 import { PlexIntegration } from "./integrations/plex.js";
-import { SeerrHttpError } from "./integrations/seerr.js";
+import { SeerrHttpError, extractTmdbId, extractTmdbIds } from "./integrations/seerr.js";
 import { JobScheduler } from "./job-scheduler.js";
 import { Logger } from "./logger.js";
 import { createGlobalRateLimiter, createSignInRateLimiter } from "./rate-limit.js";
@@ -1597,6 +1599,10 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     const body = req.body as SeerrSettingsPatch;
     const current = db.getSeerrSettings();
     const revision = db.getSeerrSettingsRevision();
+    if ("connectionId" in body && body.connectionId !== (current.mappingRefreshId ?? null)) {
+      res.status(409).json({ error: "Seerr connection changed. Reload Settings and try again." });
+      return;
+    }
     const serviceAccountAvatarUrl = "https://raw.githubusercontent.com/Migz93/hubarr/refs/heads/main/public/logo.png";
 
     const patch: Parameters<typeof db.updateSeerrSettings>[0] = {};
@@ -1606,8 +1612,16 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       patch.baseUrl = body.baseUrl.trim();
       if (patch.baseUrl) integrationUrl(patch.baseUrl);
     }
-    if (typeof body.apiKey === "string" && body.apiKey) patch.apiKey = body.apiKey;
+    if (typeof body.apiKey === "string" && body.apiKey) {
+      try {
+        if (body.apiKey !== db.getSeerrApiKey()) patch.apiKey = body.apiKey;
+      } catch (err) {
+        if (!(err instanceof CredentialStorageError)) throw err;
+        patch.apiKey = body.apiKey;
+      }
+    }
     if (typeof body.autoRequestEnabled === "boolean") patch.autoRequestEnabled = body.autoRequestEnabled;
+    if (typeof body.autoImportPlexUsers === "boolean") patch.autoImportPlexUsers = body.autoImportPlexUsers;
     if (typeof body.useServiceAccount === "boolean") patch.useServiceAccount = body.useServiceAccount;
     if (body.useServiceAccount === false) patch.serviceAccountSeerrUserId = null;
 
@@ -1625,7 +1639,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
         validatedSeerr = services.buildSeerrIntegration(baseUrl, apiKey);
         const connectionChanged = baseUrl !== current.baseUrl || patch.apiKey !== undefined;
         if ((patch.useServiceAccount ?? current.useServiceAccount) &&
-            (body.useServiceAccount === true || !current.enabled || connectionChanged)) {
+            (body.useServiceAccount === true || body.reconcileServiceAccount === true || !current.enabled || connectionChanged)) {
           patch.serviceAccountSeerrUserId = await validatedSeerr.createOrReconcileServiceAccount(serviceAccountAvatarUrl);
         } else if (!current.enabled || connectionChanged) {
           await validatedSeerr.validate();
@@ -1642,24 +1656,21 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       res.status(409).json({ error: "Seerr settings changed during validation. Reload Settings and try again." });
       return;
     }
+    if (baseUrl !== current.baseUrl || patch.apiKey !== undefined || (enabled && !current.enabled)) {
+      patch.mappingRefreshRequired = true;
+    }
     db.updateSeerrSettings(patch);
     if (patch.serviceAccountSeerrUserId) {
       logger.info("Seerr service account reconciled on settings save", { seerrUserId: patch.serviceAccountSeerrUserId });
     }
 
-    // Kick off auto-matching whenever settings change and Seerr is enabled.
+    // Serialize matching with request processing.
     if (validatedSeerr) {
-      void work.track(validatedSeerr.getUsers()
-        .then((seerrUsers) => services.syncSeerrUserMappings(seerrUsers))
-        .catch((err) => {
-          logger.warn("Seerr auto-match sync failed after settings update", {
-            message: err instanceof Error ? err.message : String(err)
-          });
-        }));
-
-      // Run the Seerr Request Sync job so newly-missing items get their state
-      // refreshed immediately without the user needing to trigger it manually.
-      void work.track(services.runSeerrRequestSync({ mode: "all", triggeredBy: "manual" }).catch((err) => {
+      void work.track(services.runSeerrRequestSync({
+        mode: "all",
+        triggeredBy: "settings",
+        settingsRevision: db.getSeerrSettingsRevision()
+      }).catch((err) => {
         logger.warn("Seerr request sync failed after settings save", {
           message: err instanceof Error ? err.message : String(err)
         });
@@ -1671,13 +1682,17 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
 
   /** Test Seerr connectivity with provided or stored credentials */
   app.post("/api/settings/seerr/test", requireAuth, work.handler(async (req, res) => {
-    const body = req.body as { baseUrl?: unknown; apiKey?: unknown };
+    const body = req.body as { baseUrl?: unknown; apiKey?: unknown; connectionId?: unknown };
     if ((body.baseUrl !== undefined && typeof body.baseUrl !== "string") ||
         (body.apiKey !== undefined && typeof body.apiKey !== "string")) {
       res.status(400).json({ error: "Base URL and API key must be strings." });
       return;
     }
     const stored = db.getSeerrSettings();
+    if ("connectionId" in body && body.connectionId !== (stored.mappingRefreshId ?? null)) {
+      res.status(409).json({ error: "Seerr connection changed. Reload Settings and try again." });
+      return;
+    }
     const baseUrl = (body.baseUrl ?? stored.baseUrl).trim();
     if (!baseUrl) {
       res.status(400).json({ error: "Base URL is required." });
@@ -1700,16 +1715,22 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
   }));
 
   /** List Seerr users for the mapping dropdown */
-  app.get("/api/settings/seerr/users", requireAuth, work.handler(async (_req, res) => {
+  app.get("/api/settings/seerr/users", requireAuth, work.handler(async (req, res) => {
     try {
-      const { baseUrl } = db.getSeerrSettings();
+      const { baseUrl, mappingRefreshId } = db.getSeerrSettings();
       const apiKey = baseUrl ? db.getSeerrApiKey() : "";
       if (!apiKey) {
         res.status(400).json({ error: "Seerr is not configured." });
         return;
       }
       integrationUrl(baseUrl);
-      res.json(await services.buildSeerrIntegration(baseUrl, apiKey).getUsers());
+      const users = await services.buildSeerrIntegration(baseUrl, apiKey).getUsers();
+      const connectionId = mappingRefreshId ?? null;
+      if (connectionId !== (db.getSeerrSettings().mappingRefreshId ?? null)) {
+        res.status(409).json({ error: "Seerr connection changed. Reload the user mapping." });
+        return;
+      }
+      res.json(req.query.includeConnection === "true" ? { users, connectionId } : users);
     } catch (err) {
       res.status(400).json({ error: connectionError(err, "Could not fetch users from Seerr.") });
     }
@@ -1738,7 +1759,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
           autoRequestEnabledOverride: null,
           autoRequestEnabled: globalAutoRequestEnabled
         };
-    res.json(response);
+    res.json({ ...response, connectionId: db.getSeerrSettings().mappingRefreshId ?? null });
   });
 
   /** Update Seerr link for a user (manual override or auto-request toggle) */
@@ -1747,6 +1768,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     const body = req.body as {
       manualSeerrUserId?: unknown;
       autoRequestEnabledOverride?: unknown;
+      connectionId?: unknown;
     };
 
     // Validate autoRequestEnabledOverride — must be boolean or null, not a string/number coercible value
@@ -1758,17 +1780,17 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       }
     }
 
-    // Normalise manualSeerrUserId — the client sends -1 as a sentinel for "no user selected";
-    // any non-positive number is treated as null.
+    // -1 opts out; null enables matching.
     let manualSeerrUserId: number | null | undefined = undefined;
     if ("manualSeerrUserId" in body) {
       const v = body.manualSeerrUserId;
-      if (v === null || v === undefined) {
+      if (v === null) {
         manualSeerrUserId = null;
-      } else if (typeof v === "number" && v > 0) {
+      } else if (v === -1 || (typeof v === "number" && Number.isSafeInteger(v) && v > 0)) {
         manualSeerrUserId = v;
       } else {
-        manualSeerrUserId = null;
+        res.status(400).json({ error: "manualSeerrUserId must be null, -1, or a positive integer." });
+        return;
       }
     }
 
@@ -1779,6 +1801,13 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       return;
     }
 
+    const existing = db.getSeerrUserLink(userId);
+    const connectionId = db.getSeerrSettings().mappingRefreshId ?? null;
+    if (("connectionId" in body && body.connectionId !== connectionId) ||
+        ("manualSeerrUserId" in body && (existing?.mappingStatus === "manual_pending" || (manualSeerrUserId ?? 0) > 0) && !("connectionId" in body))) {
+      res.status(409).json({ error: "Seerr connection changed. Reload the user and confirm the mapping." });
+      return;
+    }
     const updated = db.upsertSeerrUserLink({
       userId,
       ...("manualSeerrUserId" in body && { manualSeerrUserId: manualSeerrUserId ?? null }),
@@ -1799,6 +1828,7 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
     const globalAutoRequestEnabled = db.getSeerrSettings().autoRequestEnabled;
     res.json({
       ...updated,
+      connectionId,
       autoRequestEnabled: updated.autoRequestEnabledOverride ?? globalAutoRequestEnabled
     });
   });
@@ -1814,17 +1844,89 @@ export function createApp(config: RuntimeConfig, scheduler?: JobScheduler) {
       res.status(400).json({ error: "plexItemId is required." });
       return;
     }
-    res.json(db.listSeerrRequestStatesForItem(plexItemId));
+    let ownerItems: Record<string, unknown> = {};
+    if (req.query.ownerItems !== undefined) {
+      try {
+        if (typeof req.query.ownerItems !== "string") throw new Error("Invalid owner items");
+        const parsed = JSON.parse(req.query.ownerItems) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid owner items");
+        ownerItems = parsed as Record<string, unknown>;
+      } catch {
+        res.status(400).json({ error: "ownerItems must be a JSON object." });
+        return;
+      }
+    }
+    const mappingAllowsRequest = (userId: number) => {
+      const link = db.getSeerrUserLink(userId);
+      return link?.manualSeerrUserId == null || Boolean(link.effectiveSeerrUserId);
+    };
+    const selectedItems = new Map<number, WatchlistItem>();
+    for (const [userId, selectedId] of Object.entries(ownerItems)) {
+      const id = Number(userId);
+      if (!Number.isSafeInteger(id) || id <= 0 || typeof selectedId !== "string") continue;
+      const item = db.getWatchlistItem(id, selectedId);
+      if (!item) {
+        res.status(409).json({ error: "Watchlist media identity changed. Reload the watchlist and try again." });
+        return;
+      }
+      selectedItems.set(id, item);
+    }
+    const representative = Array.from(selectedItems.keys(), (id) => db.getWatchlistItem(id, plexItemId)).find(Boolean);
+    const titles = [...selectedItems.values(), ...(representative ? [representative] : [])];
+    const tmdbIds = new Set(titles.flatMap((item) => extractTmdbIds(item.guids ?? [])));
+    if ((Object.keys(ownerItems).length > 0 && !representative) || tmdbIds.size > 1 || new Set(titles.map((item) => item.type)).size > 1) {
+      res.status(409).json({ error: "Watchlist media identity changed. Reload the watchlist and try again." });
+      return;
+    }
+    const groupIds = new Set([plexItemId, ...titles.map((item) => item.plexItemId)]);
+    const latestByUser = new Map<number, SeerrRequestState>();
+    for (const itemId of groupIds) {
+      for (const state of db.listSeerrRequestStatesForItem(itemId, true)) {
+        if (tmdbIds.size && state.tmdbId != null && !tmdbIds.has(state.tmdbId)) continue;
+        if (state.outcome === "skipped_missing_ids") {
+          const item = selectedItems.get(state.userId)
+            ?? db.getWatchlistItem(state.userId, plexItemId)
+            ?? db.getWatchlistItem(state.userId, state.plexItemId);
+          if (item && extractTmdbId(item.guids ?? [])) continue;
+        }
+        const existing = latestByUser.get(state.userId);
+        if (!existing || state.updatedAt > existing.updatedAt ||
+            (state.updatedAt === existing.updatedAt && state.id > existing.id)) {
+          latestByUser.set(state.userId, state);
+        }
+      }
+    }
+    const states = Array.from(latestByUser.values()).map((state) => ({
+      ...state, canResolveMapping: mappingAllowsRequest(state.userId)
+    }));
+    if (req.query.includeEligibility === "true") {
+      const eligibleUserIds = db.listUsers().filter((user) => mappingAllowsRequest(user.id)).map((user) => user.id);
+      res.json({ states, eligibleUserIds });
+      return;
+    }
+    res.json(states);
   });
 
   /** Manually trigger a Seerr request for a watchlist item */
   app.post("/api/watchlists/request", requireAuth, work.handler(async (req, res) => {
-    const body = req.body as { userId?: number; plexItemId?: string };
+    const body = req.body as { userId?: number; plexItemId?: string; connectionId?: unknown; mediaType?: unknown; tmdbId?: unknown };
     if (typeof body.userId !== "number" || typeof body.plexItemId !== "string" || !body.plexItemId) {
       res.status(400).json({ error: "userId and plexItemId are required." });
       return;
     }
     try {
+      if ("connectionId" in body && body.connectionId !== (db.getSeerrSettings().mappingRefreshId ?? null)) {
+        res.status(409).json({ error: "Seerr connection changed. Reload the watchlist and try again." });
+        return;
+      }
+      if ("mediaType" in body || "tmdbId" in body) {
+        const currentItem = db.getWatchlistItem(body.userId, body.plexItemId);
+        if (!currentItem || currentItem.type !== body.mediaType || typeof body.tmdbId !== "number" ||
+            body.tmdbId <= 0 || extractTmdbId(currentItem.guids ?? []) !== body.tmdbId) {
+          res.status(409).json({ error: "Watchlist media identity changed. Reload the watchlist and try again." });
+          return;
+        }
+      }
       const result = await services.triggerManualSeerrRequest(body.userId, body.plexItemId);
       res.json(result);
     } catch (err) {

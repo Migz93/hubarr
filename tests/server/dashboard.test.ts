@@ -60,6 +60,8 @@ test("buildDashboard merges duplicate watchlist items that share GUIDs", () => {
     assert.equal(dashboard.recentlyAdded.length, 1);
     assert.equal(dashboard.recentlyAdded[0]?.title, "A Life of a King");
     assert.equal(dashboard.recentlyAdded[0]?.users.length, 2);
+    assert.deepEqual(new Map(dashboard.recentlyAdded[0]?.users.map((user) => [user.userId, user.plexItemId])),
+      new Map([[alice.id, "discover-42"], [bob.id, "plex://movie/abcdef"]]));
     assert.equal(dashboard.recentlyAdded[0]?.addedAt, "2026-04-12T10:05:00.000Z");
     assert.equal(dashboard.recentlyAdded[0]?.plexAvailable, true);
     assert.equal(dashboard.stats.trackedMovies, 1);
