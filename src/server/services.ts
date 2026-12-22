@@ -1254,7 +1254,7 @@ export class HubarrServices {
   }
 
   private reconcileSeerrRequestObservations(states: SeerrRequestState[], requests: SeerrCheckResult["observedRequests"]): void {
-    if (requests?.length) this.db.clearStaleTerminalObservations(states.filter((state) => state.seerrRequestId != null &&
+    if (requests) this.db.clearStaleTerminalObservations(states.filter((state) => state.seerrRequestId != null &&
       !requests.some((request) => request.id === state.seerrRequestId &&
         (request.requestedBy?.id == null || request.requestedBy.id === state.effectiveSeerrUserId))));
   }
