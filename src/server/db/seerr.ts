@@ -189,12 +189,12 @@ export function clearUntrackedSeerrObservations(db: Database.Database, userId: n
   `).run(userId);
 }
 
-export function clearUnlinkedTerminalObservations(db: Database.Database, observations: SeerrRequestState[]): void {
+export function clearStaleTerminalObservations(db: Database.Database, observations: SeerrRequestState[]): void {
   const remove = db.prepare(`DELETE FROM seerr_request_state
-    WHERE id = ? AND updated_at = ? AND effective_seerr_user_id IS NULL AND outcome = ?`);
+    WHERE id = ? AND updated_at = ? AND outcome = ? AND seerr_request_id IS ? AND effective_seerr_user_id IS ?`);
   for (const state of observations) {
-    if (state.effectiveSeerrUserId === null && SEERR_PRESENT_OUTCOMES.includes(state.outcome ?? "")) {
-      remove.run(state.id, state.updatedAt, state.outcome);
+    if (SEERR_PRESENT_OUTCOMES.includes(state.outcome ?? "")) {
+      remove.run(state.id, state.updatedAt, state.outcome, state.seerrRequestId, state.effectiveSeerrUserId);
     }
   }
 }
@@ -429,6 +429,7 @@ export function listSeerrRequestStatesForItem(
       FROM seerr_request_state s
       WHERE (lower(s.plex_item_id) = ?
          OR lower(s.plex_item_id) IN (SELECT identifier_value FROM target_identifiers)
+         OR s.tmdb_id = ${knownTmdbIdSql("(SELECT plex_item_id FROM target_item)")}
          OR EXISTS (
            SELECT 1
            FROM target_identifiers ti

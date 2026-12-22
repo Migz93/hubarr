@@ -3610,7 +3610,6 @@ export class HubarrServices {
   }
 
   private reconcileCachedSeerrMatches(users: SeerrUser[]): void {
-    // Clear stale automatic matches.
     for (const link of this.db.listSeerrUserLinks()) {
       if (link.autoMatchedSeerrUserId && SeerrIntegration.autoMatchUser(users,
         this.db.getUserPlexNumericId(link.userId))?.id !== link.autoMatchedSeerrUserId) {
@@ -3924,7 +3923,7 @@ export class HubarrServices {
       // Always fetch live Seerr state for linked users with missing items —
       // this keeps the cached state fresh regardless of whether auto-request is on.
       const beforeStatus = this.db.getSeerrRequestState(friend.id, item.plexItemId);
-      const earlierObservations = this.db.listSeerrRequestStatesForItem(item.plexItemId);
+      const earlierObservations = this.db.listSeerrRequestStatesForItem(item.plexItemId, true);
       const statusStateUnchanged = () => {
         const current = this.db.getSeerrRequestState(friend.id, item.plexItemId);
         if (!current || !beforeStatus) {
@@ -3957,8 +3956,7 @@ export class HubarrServices {
         continue;
       }
 
-      // Clear stale observations when the title is requestable.
-      this.db.clearUnlinkedTerminalObservations(earlierObservations);
+      this.db.clearStaleTerminalObservations(earlierObservations);
       this.db.deleteSeerrRequestState(friend.id, item.plexItemId);
 
       if (!requestEnabled) continue;

@@ -410,7 +410,6 @@ test("targeted Seerr import respects account mappings and request preferences", 
   assert.equal(db.getSeerrRequestState(userId("retry"), "movie-6")?.outcome, "already_available");
   assert.equal(requests.at(-1)?.requester, "504");
 
-  // Settings changes preserve verified numeric mappings.
   db.updateSeerrSettings({ autoImportPlexUsers: false });
   assert.equal(db.getUserPlexNumericId(userId("existing")), "12");
   seerrUsers.push({ id: 508, plexUsername: null, plexId: null, username: "existing" });
@@ -543,7 +542,6 @@ test("defer conflicts until Plex verifies identity", async (t) => {
   assert.match(db.getSeerrRequestState(user.id, "movie-1")?.lastError ?? "", /Could not resolve a Plex account ID/);
 
   plexId = "11";
-  // Existing mappings recover with imports disabled.
   db.updateSeerrSettings({ autoImportPlexUsers: false });
   await service.runSeerrRequestSync();
   assert.equal(db.getSeerrUserLink(user.id)?.effectiveSeerrUserId, 301);
@@ -1651,11 +1649,18 @@ test("grouped request uses selected owner identity", async (t) => {
     requests.push({ id, requester });
     return { id: 90 };
   });
+  db.upsertSeerrRequestState({ userId: alice.id, plexItemId: "movie-42", tmdbId: 42, outcome: "created", seerrRequestId: 99, effectiveSeerrUserId: 501 });
+  db.upsertSeerrUserLink({ userId: alice.id, autoRequestEnabledOverride: false });
+  db.updateSeerrSettings({ autoImportPlexUsers: false });
+  assert.equal(db.listSeerrRequestStatesForItem("alternate-42").length, 1);
+  await service.runSeerrRequestSync();
+  assert.equal(db.getSeerrRequestState(alice.id, "movie-42"), null);
+  db.updateSeerrSettings({ autoImportPlexUsers: true });
   const result = await service.triggerManualSeerrRequest(owner.userId, owner.plexItemId);
   assert.equal(result.outcome, "created");
   assert.deepEqual(imports, ["12"]);
   assert.deepEqual(requests, [{ id: 42, requester: 502 }]);
-  assert.equal(db.getSeerrUserLink(alice.id), null);
+  assert.equal(db.getSeerrUserLink(alice.id)?.effectiveSeerrUserId, null);
 });
 
 test("removed owners cannot block other requests", (t) => {
@@ -1904,7 +1909,6 @@ test("ambiguous metadata prevents Seerr requests and imports", async (t) => {
   assert.equal(importUser.mock.callCount(), 0);
   assert.equal(createRequest.mock.callCount(), 0);
 
-  // A valid alias remains requestable when a conflicted alias sorts first.
   savePlexFixture(db);
   db.upsertWatchlistItem(alice.id, { ...item, plexItemId: "z-alternate-42", title: "Z alternate" });
   const users: Awaited<ReturnType<SeerrIntegration["getUsers"]>> = [];
@@ -1949,13 +1953,7 @@ test("ambiguous metadata prevents Seerr requests and imports", async (t) => {
 test("available Plex aliases prevent duplicate requests and imports", async (t) => {
   const { db, service } = createSeerrFixture(t);
   saveSeerrFixture(db);
-  db.upsertUsers([
-    { plexUserId: "alice-uuid", username: "alice", displayName: "Alice", avatarUrl: null },
-    { plexUserId: "bob-uuid", username: "bob", displayName: "Bob", avatarUrl: null }
-  ]);
-  const [user, other] = db.listUsers();
-  db.updateUser(other.id, { enabled: true });
-  db.updateUser(user.id, { enabled: true });
+  const [user, other] = seedEnabledAliceAndBob(db);
   const item = { ...missingItem("movie-42", "Missing alias"), guids: ["imdb://tt123", "tmdb://42"] };
   db.upsertWatchlistItem(user.id, item);
   db.upsertWatchlistItem(user.id, { ...item, plexItemId: "available-42", discoverKey: "available-discover-42", guids: ["imdb://tt123"], matchedRatingKey: "123" });
@@ -1968,7 +1966,6 @@ test("available Plex aliases prevent duplicate requests and imports", async (t) 
   assert.equal(imported.mock.callCount(), 0);
   assert.equal(created.mock.callCount(), 0);
 
-  // Check transitive alias matching.
   db.upsertWatchlistItem(user.id, { ...item, plexItemId: "bridge-42", discoverKey: "bridge-discover-42", guids: ["imdb://tt123", "tvdb://777"] });
   db.upsertWatchlistItem(user.id, { ...item, plexItemId: "available-42", discoverKey: "available-discover-42", guids: ["tvdb://777"], matchedRatingKey: "123" });
   await service.runSeerrRequestSync();

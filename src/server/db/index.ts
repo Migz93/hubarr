@@ -581,8 +581,8 @@ export class HubarrDatabase {
     return seerrRepo.upsertSeerrRequestState(this.db, input);
   }
 
-  clearUnlinkedTerminalObservations(observations: SeerrRequestState[]): void {
-    seerrRepo.clearUnlinkedTerminalObservations(this.db, observations);
+  clearStaleTerminalObservations(observations: SeerrRequestState[]): void {
+    seerrRepo.clearStaleTerminalObservations(this.db, observations);
   }
 
   clearSeerrFailureIfUnchanged(state: SeerrRequestState): void {
