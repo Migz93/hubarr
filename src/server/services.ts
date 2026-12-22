@@ -3668,7 +3668,6 @@ export class HubarrServices {
         throw new Error("Current Plex username does not resolve to the verified account ID.");
       }
       plexId = resolvedId;
-      // Persist the verified ID before importing.
       this.db.upsertUserIdentifierAlias(friend.id, plexId);
       match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
       if (!match) {
@@ -3680,7 +3679,6 @@ export class HubarrServices {
         if (!currentSettings.autoImportPlexUsers ||
             !(this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? currentSettings.autoRequestEnabled)) return;
 
-        // Recheck requestability after the identity lookup.
         const tmdbId = extractTmdbId(item.guids ?? []);
         if (!tmdbId) return;
         let mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>>;
@@ -3693,7 +3691,6 @@ export class HubarrServices {
         if (!canResolve()) return;
         const existing = seerr.evaluateMediaInfo(mediaInfo, 0);
         if (existing) return { existing, mediaInfo };
-        // Recheck preferences before import.
         const latestSettings = this.db.getSeerrSettings();
         if (!latestSettings.autoImportPlexUsers ||
             !(this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? latestSettings.autoRequestEnabled) ||
@@ -4279,8 +4276,9 @@ export class HubarrServices {
         effectiveSeerrUserId: attributed || result.outcome === "failed" ? confirmedRequest?.effectiveSeerrUserId ?? requesterSeerrUserId : null,
         executionSeerrUserId: attributed || result.outcome === "failed" ? confirmedRequest?.executionSeerrUserId ?? executionSeerrUserId : null
       });
-    } else if (!cacheObservation && beforeRequest?.outcome === "failed" && this.getCurrentSeerrItem(userId, item)) {
+    } else if (!cacheObservation && beforeRequest && this.getCurrentSeerrItem(userId, item)) {
       this.db.clearSeerrFailureIfUnchanged(beforeRequest);
+      this.db.clearStaleTerminalObservations([beforeRequest]);
     }
 
     this.logger.info("Manual Seerr request processed", {

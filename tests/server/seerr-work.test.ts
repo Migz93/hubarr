@@ -1747,10 +1747,13 @@ test("unresolved mapping preserves confirmed requests", async (t) => {
   for (const check of ["no-requester", "omitted", "manual"] as const) {
     mode = check === "manual" ? "omitted" : check;
     db.upsertSeerrRequestState({ userId: user.id, plexItemId: item.plexItemId, tmdbId: 42, outcome: "already_requested", seerrRequestId: 90, effectiveSeerrUserId: 501 });
-    if (check === "manual") await service.triggerManualSeerrRequest(user.id, item.plexItemId);
+    if (check === "manual") {
+      db.upsertSeerrUserLink({ userId: user.id, autoRequestEnabledOverride: false });
+      await service.triggerManualSeerrRequest(user.id, item.plexItemId);
+    }
     else await service.runSeerrRequestSync();
-    assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.seerrRequestId, null);
-    assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.effectiveSeerrUserId, null);
+    assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.seerrRequestId ?? null, null);
+    assert.equal(db.getSeerrRequestState(user.id, item.plexItemId)?.effectiveSeerrUserId ?? null, null);
   }
 });
 
