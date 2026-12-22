@@ -284,9 +284,9 @@ function compatibleSeerrTmdbIds(targetIdSql: string, stateIdSql: string, stateTm
   )`;
 }
 
-function compatibleSeerrMediaTypes(targetIdSql: string, stateIdSql: string): string {
+function compatibleSeerrMediaTypes(targetIdSql: string, stateIdSql: string, recordedTypeSql: string): string {
   return `(SELECT CASE WHEN target_type = 'ambiguous' OR state_type = 'ambiguous' THEN 0 ELSE COALESCE(target_type = state_type, 1) END
-    FROM (SELECT ${seerrMediaTypeSql(targetIdSql)} AS target_type, ${seerrMediaTypeSql(stateIdSql)} AS state_type))`;
+    FROM (SELECT ${seerrMediaTypeSql(targetIdSql)} AS target_type, COALESCE(${recordedTypeSql}, ${seerrMediaTypeSql(stateIdSql)}) AS state_type))`;
 }
 
 function findEquivalentSeerrRequestStateId(
@@ -334,7 +334,7 @@ function findEquivalentSeerrRequestStateId(
           WHERE ti.identifier_value = 'tmdb://' || s.tmdb_id
         )
       )
-      AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "s.plex_item_id")}
+      AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "s.plex_item_id", "s.media_type")}
       AND (lower(s.plex_item_id) = (SELECT plex_item_id FROM target_item) OR
         ${compatibleSeerrTmdbIds("(SELECT plex_item_id FROM target_item)", "s.plex_item_id", "s.tmdb_id")})
     ORDER BY
@@ -433,7 +433,7 @@ export function listSeerrRequestStatesForItem(
            FROM target_identifiers ti
            WHERE ti.identifier_value = 'tmdb://' || s.tmdb_id
          ))
-        AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "s.plex_item_id")}
+        AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "s.plex_item_id", "s.media_type")}
         AND ${compatibleSeerrTmdbIds("(SELECT plex_item_id FROM target_item)", "s.plex_item_id", "s.tmdb_id")}
         AND ${currentObservationSql}
       ORDER BY s.updated_at DESC, s.id DESC
@@ -514,7 +514,7 @@ export function listSeerrRequestedPlexItemIds(
       FROM seerr_request_state s
       WHERE s.outcome IN (${outcomeSql})
         AND ${currentObservationSql}
-        AND ${compatibleSeerrMediaTypes("ii.plex_item_id", "s.plex_item_id")}
+        AND ${compatibleSeerrMediaTypes("ii.plex_item_id", "s.plex_item_id", "s.media_type")}
         AND (
           lower(s.plex_item_id) = ii.plex_item_id
           OR s.tmdb_id = ii.tmdb_id
@@ -554,7 +554,12 @@ export function upsertSeerrRequestState(
   input: UpsertSeerrRequestStateInput
 ): SeerrRequestState {
   const now = new Date().toISOString();
-  const existingId = findEquivalentSeerrRequestStateId(db, input.userId, input.plexItemId, input.tmdbId);
+  const exactState = db.prepare("SELECT id FROM seerr_request_state WHERE user_id = ? AND plex_item_id = ?").get(input.userId, input.plexItemId) as { id: number } | undefined;
+  const existingId = exactState?.id ?? findEquivalentSeerrRequestStateId(db, input.userId, input.plexItemId, input.tmdbId);
+  const mediaType = (db.prepare(`SELECT COALESCE(
+    (SELECT type FROM watchlist_cache WHERE user_id = ? AND plex_item_id = ?),
+    (SELECT media_type FROM media_items WHERE canonical_plex_item_id = ?)
+  ) AS type`).get(input.userId, input.plexItemId, normalizeIdentifierValue(input.plexItemId)) as { type: string | null }).type;
 
   addTmdbIdentifierForKnownMedia(db, input.plexItemId, input.tmdbId);
 
@@ -570,7 +575,8 @@ export function upsertSeerrRequestState(
           last_error = ?,
           effective_seerr_user_id = ?,
           execution_seerr_user_id = ?,
-          updated_at = ?
+          updated_at = ?,
+          media_type = COALESCE(?, media_type)
       WHERE id = ?
     `).run(
       input.plexItemId,
@@ -583,6 +589,7 @@ export function upsertSeerrRequestState(
       input.effectiveSeerrUserId ?? null,
       input.executionSeerrUserId ?? null,
       now,
+      mediaType,
       existingId
     );
 
@@ -591,12 +598,12 @@ export function upsertSeerrRequestState(
     return rowToRequestState(saved);
   }
 
-  db.prepare(`
+  const inserted = db.prepare(`
     INSERT INTO seerr_request_state
       (user_id, plex_item_id, seerr_request_id, seerr_media_id, tmdb_id,
        last_attempted_at, outcome, last_error,
-       effective_seerr_user_id, execution_seerr_user_id, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       effective_seerr_user_id, execution_seerr_user_id, updated_at, media_type)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     input.userId,
     input.plexItemId,
@@ -608,12 +615,13 @@ export function upsertSeerrRequestState(
     input.lastError ?? null,
     input.effectiveSeerrUserId ?? null,
     input.executionSeerrUserId ?? null,
-    now
+    now,
+    mediaType
   );
 
-  const saved = getSeerrRequestState(db, input.userId, input.plexItemId);
+  const saved = db.prepare("SELECT * FROM seerr_request_state WHERE id = ?").get(inserted.lastInsertRowid) as SeerrRequestStateRow | undefined;
   if (!saved) throw new Error("Failed to upsert seerr request state");
-  return saved;
+  return rowToRequestState(saved);
 }
 
 export function clearSeerrFailureIfUnchanged(db: Database.Database, state: SeerrRequestState): void {
@@ -660,7 +668,7 @@ export function deleteSeerrRequestState(
           WHERE ti.identifier_value = 'tmdb://' || seerr_request_state.tmdb_id
         )
       )
-      AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "seerr_request_state.plex_item_id")}
+      AND ${compatibleSeerrMediaTypes("(SELECT plex_item_id FROM target_item)", "seerr_request_state.plex_item_id", "seerr_request_state.media_type")}
       AND (lower(plex_item_id) = (SELECT plex_item_id FROM target_item) OR
         ${compatibleSeerrTmdbIds("(SELECT plex_item_id FROM target_item)", "seerr_request_state.plex_item_id", "seerr_request_state.tmdb_id")})
   `).run(normalizedPlexItemId, normalizedPlexItemId, normalizedPlexItemId, userId, normalizedPlexItemId);

@@ -324,3 +324,32 @@ test("same Plex ID owners expose conflicting identities for the manual request g
     cleanup();
   }
 });
+
+
+test("historical Seerr requests retain the media type of the requesting owner's watchlist", () => {
+  const { db, cleanup } = createTestDatabase();
+  try {
+    db.upsertUsers([
+      { plexUserId: "alice", username: "alice", displayName: "Alice", avatarUrl: null },
+      { plexUserId: "bob", username: "bob", displayName: "Bob", avatarUrl: null }
+    ]);
+    const [alice, bob] = db.listUsers();
+    db.updateUser(alice.id, { enabled: true });
+    db.updateUser(bob.id, { enabled: true });
+    const item = { plexItemId: "same-id", title: "Title", type: "show" as const, year: 2024,
+      releaseDate: null, thumb: null, guids: ["tmdb://42"], discoverKey: "same-id",
+      source: "graphql" as const, addedAt: "2026-04-12T10:00:00.000Z", matchedRatingKey: null };
+    db.upsertWatchlistItem(bob.id, item);
+    db.upsertWatchlistItem(alice.id, { ...item, type: "movie" });
+    db.deleteWatchlistItem(alice.id, item.plexItemId);
+    db.upsertSeerrRequestState({ userId: bob.id, plexItemId: item.plexItemId, tmdbId: 42,
+      outcome: "created", seerrRequestId: 93, effectiveSeerrUserId: 501 });
+    assert.equal(db.listSeerrRequestStatesForItem(item.plexItemId).length, 1);
+    db.upsertWatchlistItem(alice.id, { ...item, type: "movie" });
+    db.deleteWatchlistItem(bob.id, item.plexItemId);
+    assert.deepEqual(db.listSeerrRequestStatesForItem(item.plexItemId), []);
+    assert.equal(db.listSeerrRequestedPlexItemIds([item.plexItemId]).size, 0);
+  } finally {
+    cleanup();
+  }
+});
