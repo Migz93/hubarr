@@ -19,7 +19,7 @@ const plex = {
 };
 const seerr = {
   enabled: true, baseUrl: "http://seerr.example", apiKey: "fixture-seerr-key",
-  autoRequestEnabled: true, useServiceAccount: false, serviceAccountSeerrUserId: null
+  autoRequestEnabled: true, autoImportPlexUsers: false, useServiceAccount: false, serviceAccountSeerrUserId: null
 };
 
 function configAt(dataDir: string): RuntimeConfig {
@@ -29,7 +29,7 @@ function configAt(dataDir: string): RuntimeConfig {
 function makePreviousSchema(db: Database.Database) {
   // Migration 3 adds only the key table and rewrites existing settings.
   runMigrations(db);
-  db.exec("DROP TABLE integration_credential_key; PRAGMA user_version = 2");
+  db.exec("DROP INDEX idx_watchlist_cache_lower_plex_item_id; ALTER TABLE seerr_request_state DROP COLUMN media_type; DROP TABLE integration_credential_key; PRAGMA user_version = 2");
 }
 
 function writeSettings(db: Database.Database, values: Record<string, unknown>) {
@@ -59,9 +59,21 @@ test("credential migration is atomic and a database-only restore retains credent
     assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'integration_credential_key'").get(), undefined);
     assert.deepEqual(settings.all(), before);
 
+    db.exec(`INSERT INTO users (id, plex_user_id, username, display_name, collection_name) VALUES (1, 'fixture', 'user', 'User', 'User');
+      INSERT INTO media_items (canonical_plex_item_id, media_type) VALUES ('confirmed', 'movie'), ('removed', 'movie');
+      INSERT INTO watchlist_cache (user_id, plex_item_id, title, type, source, added_at, raw_payload)
+      VALUES (1, 'confirmed', 'Confirmed', 'show', 'graphql', datetime('now'), '{}');
+      INSERT INTO seerr_request_state (user_id, plex_item_id, outcome, seerr_request_id, effective_seerr_user_id, updated_at)
+      VALUES (1, 'old-observation', 'already_requested', 23, 501, datetime('now')),
+             (1, 'confirmed', 'created', 24, 501, datetime('now')),
+             (1, 'removed', 'created', 25, 501, datetime('now'))`);
     db.exec("DROP TRIGGER fail_rewrite");
     runMigrations(db);
-    assert.equal(db.pragma("user_version", { simple: true }), 3);
+    assert.deepEqual(db.prepare("SELECT plex_item_id FROM seerr_request_state ORDER BY plex_item_id").pluck().all(), ["confirmed", "removed"]);
+    assert.equal(db.pragma("user_version", { simple: true }), 4);
+    assert.deepEqual(db.prepare("SELECT media_type FROM seerr_request_state ORDER BY plex_item_id").pluck().all(), ["show", null]);
+    const plan = db.prepare("EXPLAIN QUERY PLAN SELECT raw_payload FROM watchlist_cache WHERE lower(plex_item_id) = ?").all("movie-1");
+    assert.match(JSON.stringify(plan), /idx_watchlist_cache_lower_plex_item_id/);
     assert.equal(db.pragma("secure_delete", { simple: true }), secureDelete);
     const read = db.prepare("SELECT value FROM settings WHERE key = ?").pluck();
     const ownerEnvelope = JSON.parse(read.get("admin") as string).plexToken;

@@ -35,6 +35,7 @@ interface SeerrUserResponse {
   username?: string | null;
   displayName?: string | null;
   plexUsername?: string | null;
+  plexId?: number | string | null;
   avatar?: string | null;
 }
 
@@ -56,6 +57,7 @@ interface SeerrMediaInfo {
 const SEERR_SKIP_STATUSES = new Set([2, 3, 4, 5]); // PENDING, PROCESSING, PARTIALLY_AVAILABLE, AVAILABLE
 
 interface SeerrMediaResponse {
+  id?: number;
   mediaInfo?: SeerrMediaInfo;
 }
 
@@ -77,6 +79,7 @@ export interface SeerrCheckResult {
   seerrRequestId: number | null;
   seerrMediaId: number | null;
   tmdbId: number | null;
+  observedRequests?: SeerrMediaInfo["requests"];
   error?: string;
 }
 
@@ -86,6 +89,8 @@ export class SeerrHttpError extends Error {
     this.name = "SeerrHttpError";
   }
 }
+
+class SeerrEligibilityError extends Error {}
 
 export class SeerrIntegration {
   private readonly baseUrl: string;
@@ -192,56 +197,68 @@ export class SeerrIntegration {
   // ---------------------------------------------------------------------------
 
   async getUsers(take = 100, skip = 0): Promise<SeerrUser[]> {
-    const startSkip = skip;
-    const data = await this.get<SeerrUsersListResponse>(`/user?take=${take}&skip=${skip}`);
-    const results = data.results ?? [];
-
-    const users: SeerrUser[] = results.map((u) => ({
-      id: u.id,
-      email: u.email ?? "",
-      username: u.username ?? null,
-      displayName: u.displayName ?? null,
-      plexUsername: u.plexUsername ?? null
-    }));
-
-    // Paginate if there are more users
-    const pages = data.pageInfo?.pages ?? 1;
-    if (pages > 1) {
-      for (let page = 2; page <= pages; page++) {
-        const nextData = await this.get<SeerrUsersListResponse>(`/user?take=${take}&skip=${startSkip + (page - 1) * take}`);
-        for (const u of nextData.results ?? []) {
-          users.push({
-            id: u.id,
-            email: u.email ?? "",
-            username: u.username ?? null,
-            displayName: u.displayName ?? null,
-            plexUsername: u.plexUsername ?? null
-          });
+    const users: SeerrUser[] = [];
+    const seenIds = new Set<number>();
+    const appendPage = (data: SeerrUsersListResponse) => {
+      if (!Array.isArray(data?.results)) throw new Error("Seerr returned an invalid user list.");
+      for (const user of data.results) {
+        if (!user || !Number.isSafeInteger(user.id) || user.id <= 0 || seenIds.has(user.id)) {
+          throw new Error("Seerr returned an invalid or duplicate user identity.");
         }
+        seenIds.add(user.id);
+        const rawPlexId = user.plexId;
+        const plexId = rawPlexId == null ? null :
+          (typeof rawPlexId === "string" && /^[1-9][0-9]*$/.test(rawPlexId) ? Number(rawPlexId) : rawPlexId);
+        if (plexId !== null) {
+          if (typeof plexId !== "number" || !Number.isSafeInteger(plexId) || plexId <= 0) {
+            throw new Error("Seerr returned an invalid Plex account identity.");
+          }
+        }
+        users.push({
+          id: user.id,
+          email: user.email ?? "",
+          username: user.username ?? null,
+          displayName: user.displayName ?? null,
+          plexUsername: user.plexUsername ?? null,
+          plexId
+        });
       }
-    }
+    };
 
+    const data = await this.get<SeerrUsersListResponse>(`/user?take=${take}&skip=${skip}`);
+    appendPage(data);
+    const pages = data.pageInfo ? data.pageInfo.pages : 1;
+    if (!Number.isSafeInteger(pages) || pages < 0 || (pages === 0 && users.length > 0) ||
+        (pages > 1 && users.length === 0)) throw new Error("Seerr returned invalid user pagination.");
+
+    const expected = data.pageInfo?.results ?? data.pageInfo?.count;
+    for (let page = 2; page <= pages; page++) {
+      const nextData = await this.get<SeerrUsersListResponse>(`/user?take=${take}&skip=${skip + (page - 1) * take}`);
+      appendPage(nextData);
+      if (nextData.pageInfo?.pages !== pages || (nextData.pageInfo?.results ?? nextData.pageInfo?.count) !== expected) {
+        throw new Error("Seerr user pagination changed while reading the user list.");
+      }
+      if (nextData.results.length === 0) throw new Error("Seerr returned an incomplete user list.");
+    }
+    if (skip === 0 && expected !== undefined && (!Number.isSafeInteger(expected) || users.length !== expected)) {
+      throw new Error("Seerr returned an incomplete user list.");
+    }
     return users;
   }
 
-  /**
-   * Find a Seerr user by exact plexUsername match (case-insensitive),
-   * then by exact local username match.
-   */
-  static autoMatchUser(seerrUsers: SeerrUser[], plexUsername: string): SeerrUser | null {
-    const normalized = plexUsername.trim().toLowerCase();
+  /** Match only a verified numeric Plex account ID. */
+  static autoMatchUser(seerrUsers: SeerrUser[], plexId: string | null): SeerrUser | null {
+    const numericId = Number(plexId);
+    if (!Number.isSafeInteger(numericId) || numericId <= 0) return null;
+    const matches = seerrUsers.filter((user) => user.plexId === numericId);
+    return matches.length === 1 && matches[0].email.trim().toLowerCase() !== SEERR_SERVICE_ACCOUNT_EMAIL ? matches[0] : null;
+  }
 
-    // Priority 1: plexUsername exact match
-    const byPlexUsername = seerrUsers.find(
-      (u) => u.plexUsername?.trim().toLowerCase() === normalized
-    );
-    if (byPlexUsername) return byPlexUsername;
-
-    // Priority 2: local username exact match
-    const byUsername = seerrUsers.find(
-      (u) => u.username?.trim().toLowerCase() === normalized
-    );
-    return byUsername ?? null;
+  async importPlexUser(plexId: string): Promise<void> {
+    if (!/^[1-9][0-9]*$/.test(plexId) || !Number.isSafeInteger(Number(plexId))) {
+      throw new Error("A valid Plex account ID is required for Seerr import.");
+    }
+    await this.post<unknown>("/user/import-from-plex", { plexIds: [plexId] });
   }
 
   // ---------------------------------------------------------------------------
@@ -333,24 +350,26 @@ export class SeerrIntegration {
   // Media status inspection
   // ---------------------------------------------------------------------------
 
-  /** Check movie status in Seerr. Returns null when the movie is not known to Seerr (404). */
-  async getMovieStatus(tmdbId: number): Promise<SeerrMediaInfo | null> {
+  /** Check movie status; imports require a successful title lookup. */
+  async getMovieStatus(tmdbId: number, requireTitle = false): Promise<SeerrMediaInfo | null> {
     try {
       const data = await this.get<SeerrMediaResponse>(`/movie/${tmdbId}`);
+      if (requireTitle && data.id !== tmdbId) throw new Error("Seerr did not return the requested movie ID.");
       return data.mediaInfo ?? null;
     } catch (err) {
-      if (err instanceof SeerrHttpError && err.status === 404) return null;
+      if (!requireTitle && err instanceof SeerrHttpError && err.status === 404) return null;
       throw err;
     }
   }
 
-  /** Check TV show status in Seerr. Returns null when the show is not known to Seerr (404). */
-  async getTvStatus(tmdbId: number): Promise<SeerrMediaInfo | null> {
+  /** Check TV status; imports require a successful title lookup. */
+  async getTvStatus(tmdbId: number, requireTitle = false): Promise<SeerrMediaInfo | null> {
     try {
       const data = await this.get<SeerrMediaResponse>(`/tv/${tmdbId}`);
+      if (requireTitle && data.id !== tmdbId) throw new Error("Seerr did not return the requested show ID.");
       return data.mediaInfo ?? null;
     } catch (err) {
-      if (err instanceof SeerrHttpError && err.status === 404) return null;
+      if (!requireTitle && err instanceof SeerrHttpError && err.status === 404) return null;
       throw err;
     }
   }
@@ -388,8 +407,8 @@ export class SeerrIntegration {
     }
 
     const ownRequest = requests.find((r) => r.requestedBy?.id === requesterSeerrUserId);
-    const anyRequestId = (ownRequest ?? requests[0]).id;
-    return { skip: true, outcome: "already_requested", seerrRequestId: anyRequestId, seerrMediaId: mediaInfo.id };
+    const requestId = ownRequest?.id ?? null;
+    return { skip: true, outcome: "already_requested", seerrRequestId: requestId, seerrMediaId: mediaInfo.id };
   }
 
   // ---------------------------------------------------------------------------
@@ -402,9 +421,10 @@ export class SeerrIntegration {
     requesterSeerrUserId: number,
     executionSeerrUserId?: number | null
   ): Promise<{ id: number; media?: { id: number } }> {
+    const requester = executionSeerrUserId === requesterSeerrUserId ? {} : { userId: requesterSeerrUserId };
     const payload = mediaType === "movie"
-      ? { mediaType: "movie", mediaId: tmdbId, userId: requesterSeerrUserId }
-      : { mediaType: "tv", mediaId: tmdbId, userId: requesterSeerrUserId, seasons: "all" };
+      ? { mediaType: "movie", mediaId: tmdbId, ...requester }
+      : { mediaType: "tv", mediaId: tmdbId, ...requester, seasons: "all" };
     // X-API-User tells Seerr to act as the execution user, so "modified by" shows as
     // the service account (or the requester themselves) rather than the admin API key owner.
     const extraHeaders = executionSeerrUserId ? { "X-API-User": String(executionSeerrUserId) } : undefined;
@@ -419,29 +439,39 @@ export class SeerrIntegration {
    * @param requesterSeerrUserId - Seerr user ID of the watchlist owner
    * @param executionSeerrUserId - Seerr user ID of the account performing the request
    *   (recorded for audit; the admin API key is always used for execution)
+   * @param assertEligible - Revalidate the local connection and request eligibility after the status lookup.
+   * @param connectionId - Distinguish request locks across Seerr connection replacements.
    */
   async checkAndRequest(
     tmdbId: number,
     mediaType: "movie" | "show",
     requesterSeerrUserId: number,
-    executionSeerrUserId: number
+    executionSeerrUserId: number,
+    assertEligible?: () => void,
+    connectionId?: string
   ): Promise<SeerrCheckResult> {
-    const lockKey = `${mediaType}:${tmdbId}:${requesterSeerrUserId}`;
+    const lockKey = JSON.stringify([this.baseUrl, connectionId ?? "", mediaType, tmdbId, requesterSeerrUserId]);
     const existingLock = SeerrIntegration.requestLocks.get(lockKey);
     if (existingLock) {
-      this.logger.info("Seerr request deduplicated by in-flight lock", {
-        tmdbId,
-        mediaType,
-        requesterSeerrUserId
-      });
-      return existingLock;
+      try {
+        return await existingLock;
+      } catch (err) {
+        if (!(err instanceof SeerrEligibilityError)) throw err;
+        assertEligible?.();
+        return this.checkAndRequest(tmdbId, mediaType, requesterSeerrUserId, executionSeerrUserId, assertEligible, connectionId);
+      }
     }
 
+    const verifyEligibility = () => {
+      try { assertEligible?.(); }
+      catch (err) { throw new SeerrEligibilityError(err instanceof Error ? err.message : String(err)); }
+    };
     const pending = this.checkAndRequestLocked(
       tmdbId,
       mediaType,
       requesterSeerrUserId,
-      executionSeerrUserId
+      executionSeerrUserId,
+      verifyEligibility
     ).finally(() => {
       SeerrIntegration.requestLocks.delete(lockKey);
     });
@@ -453,11 +483,13 @@ export class SeerrIntegration {
     tmdbId: number,
     mediaType: "movie" | "show",
     requesterSeerrUserId: number,
-    executionSeerrUserId: number
+    executionSeerrUserId: number,
+    assertEligible?: () => void
   ): Promise<SeerrCheckResult> {
     const mediaInfo = mediaType === "movie"
-      ? await this.getMovieStatus(tmdbId)
-      : await this.getTvStatus(tmdbId);
+      ? await this.getMovieStatus(tmdbId, true)
+      : await this.getTvStatus(tmdbId, true);
+    assertEligible?.();
 
     const skipResult = this.evaluateMediaInfo(mediaInfo, requesterSeerrUserId);
     if (skipResult) {
@@ -471,6 +503,7 @@ export class SeerrIntegration {
         outcome: skipResult.outcome,
         seerrRequestId: skipResult.seerrRequestId,
         seerrMediaId: skipResult.seerrMediaId,
+        observedRequests: mediaInfo?.requests,
         tmdbId
       };
     }
@@ -497,8 +530,9 @@ export class SeerrIntegration {
     } catch (err) {
       if (err instanceof SeerrHttpError && err.status === 409) {
         const refreshedMediaInfo = mediaType === "movie"
-          ? await this.getMovieStatus(tmdbId)
-          : await this.getTvStatus(tmdbId);
+          ? await this.getMovieStatus(tmdbId, true)
+          : await this.getTvStatus(tmdbId, true);
+        assertEligible?.();
         const existing = this.evaluateMediaInfo(refreshedMediaInfo, requesterSeerrUserId);
 
         if (existing) {
@@ -513,6 +547,7 @@ export class SeerrIntegration {
             outcome: existing.outcome,
             seerrRequestId: existing.seerrRequestId,
             seerrMediaId: existing.seerrMediaId,
+            observedRequests: refreshedMediaInfo?.requests,
             tmdbId
           };
         }
@@ -539,14 +574,20 @@ export class SeerrIntegration {
  * Extract a TMDB numeric ID from a list of Plex GUIDs.
  * Returns null if no tmdb:// GUID is found.
  */
-export function extractTmdbId(guids: string[]): number | null {
+export function extractTmdbIds(guids: string[]): number[] {
+  const ids = new Set<number>();
   for (const guid of guids) {
-    // Matches "tmdb://12345" or "com.plexapp.agents.themoviedb://12345?..."
+    if (typeof guid !== "string") continue;
     const match = guid.match(/^tmdb:\/\/(\d+)/i) ?? guid.match(/themoviedb:\/\/(\d+)/i);
     if (match?.[1]) {
-      const id = parseInt(match[1], 10);
-      if (!isNaN(id) && id > 0) return id;
+      const id = Number(match[1]);
+      if (Number.isSafeInteger(id) && id > 0) ids.add(id);
     }
   }
-  return null;
+  return [...ids];
+}
+
+export function extractTmdbId(guids: string[]): number | null {
+  const ids = extractTmdbIds(guids);
+  return ids.length === 1 ? ids[0] : null;
 }

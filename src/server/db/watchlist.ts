@@ -1,10 +1,11 @@
 import crypto from "node:crypto";
 import type Database from "better-sqlite3";
 import type { WatchlistGroupedItem, WatchlistItem, WatchlistPageResponse, WatchlistSortBy } from "../../shared/types.js";
-import { mergeRawPayloadGuids } from "./guid-dedupe.js";
-import { getDiscoverKeyForPlexItemId, upsertMediaItemIdentifiers } from "./identifiers.js";
-import { listSeerrRequestedPlexItemIds } from "./seerr.js";
+import { buildGuidMergePlan, mergeRawPayloadGuids, preferredWatchlistRequestAlias, watchlistRequestAlias, type WatchlistRequestAlias } from "./guid-dedupe.js";
+import { getDiscoverKeyForPlexItemId, normalizeIdentifierValue, upsertMediaItemIdentifiers } from "./identifiers.js";
+import { clearUntrackedSeerrObservations, listSeerrRequestedPlexItemIds } from "./seerr.js";
 import { getAppSettings } from "./settings.js";
+import { extractTmdbId, extractTmdbIds } from "../integrations/seerr.js";
 import type { Logger } from "../logger.js";
 
 type ItemSummaryRow = {
@@ -30,33 +31,8 @@ type BaseWatchlistItemGroup = {
   seerrRequested: boolean;
   memberItemIds: Set<string>;
   userAddedAt: Map<number, string>;
+  userItemIds: Map<number, WatchlistRequestAlias>;
 };
-
-class ItemDisjointSet {
-  private readonly parent = new Map<string, string>();
-
-  add(itemId: string): void {
-    if (!this.parent.has(itemId)) {
-      this.parent.set(itemId, itemId);
-    }
-  }
-
-  find(itemId: string): string {
-    const parent = this.parent.get(itemId);
-    if (!parent || parent === itemId) return itemId;
-    const root = this.find(parent);
-    this.parent.set(itemId, root);
-    return root;
-  }
-
-  union(left: string, right: string): void {
-    const leftRoot = this.find(left);
-    const rightRoot = this.find(right);
-    if (leftRoot !== rightRoot) {
-      this.parent.set(rightRoot, leftRoot);
-    }
-  }
-}
 
 function compareRepresentativeCandidate(
   left: Pick<BaseWatchlistItemGroup, "matchedRatingKey" | "addedAt" | "userAddedAt" | "plexItemId">,
@@ -159,18 +135,24 @@ function buildMergedWatchlistGroups(
   rows: ItemSummaryRow[]
 ): BaseWatchlistItemGroup[] {
   const itemsById = new Map<string, BaseWatchlistItemGroup>();
-  const dsu = new ItemDisjointSet();
   const itemGuids = new Map<string, Set<string>>();
 
   for (const row of rows) {
-    dsu.add(row.plexItemId);
+    const alias = watchlistRequestAlias(row);
 
+    mergeRawPayloadGuids(itemGuids, row.plexItemId, row.rawPayload);
+    if (row.discoverKey?.trim()) {
+      const identifiers = itemGuids.get(row.plexItemId) ?? new Set<string>();
+      identifiers.add(row.discoverKey.trim().toLowerCase());
+      itemGuids.set(row.plexItemId, identifiers);
+    }
     const existing = itemsById.get(row.plexItemId);
     if (existing) {
       const currentAddedAt = existing.userAddedAt.get(row.userId);
       if (!currentAddedAt || row.addedAt > currentAddedAt) {
         existing.userAddedAt.set(row.userId, row.addedAt);
       }
+      existing.userItemIds.set(row.userId, preferredWatchlistRequestAlias(existing.userItemIds.get(row.userId), alias));
       if (row.addedAt > existing.addedAt) {
         existing.addedAt = row.addedAt;
       }
@@ -181,12 +163,6 @@ function buildMergedWatchlistGroups(
       continue;
     }
 
-    mergeRawPayloadGuids(itemGuids, row.plexItemId, row.rawPayload);
-    if (row.discoverKey?.trim()) {
-      const identifiers = itemGuids.get(row.plexItemId) ?? new Set<string>();
-      identifiers.add(row.discoverKey.trim().toLowerCase());
-      itemGuids.set(row.plexItemId, identifiers);
-    }
 
     itemsById.set(row.plexItemId, {
       plexItemId: row.plexItemId,
@@ -198,30 +174,21 @@ function buildMergedWatchlistGroups(
       plexAvailable: Boolean(row.matchedRatingKey),
       seerrRequested: false,
       memberItemIds: new Set([row.plexItemId]),
-      userAddedAt: new Map([[row.userId, row.addedAt]])
+      userAddedAt: new Map([[row.userId, row.addedAt]]),
+      userItemIds: new Map([[row.userId, alias]])
     });
   }
 
-  const firstItemByIdentifier = new Map<string, string>();
-  for (const [itemId, identifiers] of itemGuids) {
-    if (!itemsById.has(itemId)) continue;
-    for (const identifier of identifiers) {
-      const existing = firstItemByIdentifier.get(identifier);
-      if (existing) {
-        const existingItem = itemsById.get(existing);
-        const currentItem = itemsById.get(itemId);
-        if (existingItem && currentItem && existingItem.type === currentItem.type) {
-          dsu.union(existing, itemId);
-        }
-      } else {
-        firstItemByIdentifier.set(identifier, itemId);
-      }
-    }
-  }
+  const itemTypes = new Map(Array.from(itemsById.values(), (item) => [item.plexItemId, item.type]));
+  const mergeInto = buildGuidMergePlan(itemGuids, itemTypes);
 
   const groupsByRoot = new Map<string, BaseWatchlistItemGroup>();
   for (const item of itemsById.values()) {
-    const root = dsu.find(item.plexItemId);
+    if (extractTmdbIds(Array.from(itemGuids.get(item.plexItemId) ?? [])).length > 1) {
+      item.plexAvailable = false;
+      item.matchedRatingKey = null;
+    }
+    const root = mergeInto.get(item.plexItemId) ?? item.plexItemId;
     const existing = groupsByRoot.get(root);
     if (!existing) {
       groupsByRoot.set(root, {
@@ -234,7 +201,8 @@ function buildMergedWatchlistGroups(
         plexAvailable: item.plexAvailable,
         seerrRequested: item.seerrRequested,
         memberItemIds: new Set(item.memberItemIds),
-        userAddedAt: new Map(item.userAddedAt)
+        userAddedAt: new Map(item.userAddedAt),
+        userItemIds: new Map(item.userItemIds)
       });
       continue;
     }
@@ -263,6 +231,7 @@ function buildMergedWatchlistGroups(
       if (!currentAddedAt || addedAt > currentAddedAt) {
         existing.userAddedAt.set(userId, addedAt);
       }
+      existing.userItemIds.set(userId, preferredWatchlistRequestAlias(existing.userItemIds.get(userId), item.userItemIds.get(userId)!));
     }
   }
 
@@ -302,31 +271,67 @@ export function clearMatchedRatingKeyByValue(db: Database.Database, ratingKey: s
 }
 
 export function deleteWatchlistItem(db: Database.Database, userId: number, plexItemId: string): number {
-  const result = db.prepare("DELETE FROM watchlist_cache WHERE user_id = ? AND plex_item_id = ?").run(userId, plexItemId);
-  return result.changes;
+  return db.transaction(() => {
+    const result = db.prepare("DELETE FROM watchlist_cache WHERE user_id = ? AND plex_item_id = ?").run(userId, plexItemId);
+    if (result.changes) clearUntrackedSeerrObservations(db, userId);
+    return result.changes;
+  })();
+}
+
+function reconcileWatchlistIdentity(
+  db: Database.Database,
+  userId: number,
+  item: WatchlistItem,
+  previous: WatchlistItem | null
+): { changed: boolean; rawPayload: string } {
+  const previousIds = extractTmdbIds(previous?.guids ?? []);
+  const ids = extractTmdbIds(item.guids ?? []);
+  let previousId = previousIds[0];
+  if (previous && previousIds.length === 0) {
+    const row = db.prepare(`SELECT json_extract(CASE WHEN json_valid(raw_payload) THEN raw_payload ELSE '{}' END, '$.lastKnownTmdbId') AS tmdbId
+      FROM watchlist_cache WHERE user_id = ? AND plex_item_id = ?`).get(userId, item.plexItemId) as { tmdbId: number | null } | undefined;
+    if (row?.tmdbId) previousId = row.tmdbId;
+  }
+  const changed = Boolean(previous && (previous.type !== item.type || previousIds.length > 1 || ids.length > 1 ||
+    (previousId && ids.length === 1 && previousId !== ids[0])));
+  const lastKnownTmdbId = !changed && ids.length === 0 ? previousId : undefined;
+  if (changed) {
+    db.prepare("DELETE FROM seerr_request_state WHERE user_id = ? AND plex_item_id = ?").run(userId, item.plexItemId);
+    db.prepare(`
+      DELETE FROM media_item_identifiers
+      WHERE media_item_id = (SELECT id FROM media_items WHERE canonical_plex_item_id = ?)
+        AND identifier_value <> ?
+    `).run(normalizeIdentifierValue(item.plexItemId), normalizeIdentifierValue(item.plexItemId));
+  }
+  return { changed, rawPayload: JSON.stringify({ ...item, lastKnownTmdbId }) };
 }
 
 export function upsertWatchlistItem(db: Database.Database, userId: number, item: WatchlistItem): void {
   const discoverKey = item.discoverKey ?? null;
-  db.prepare(`
-    INSERT INTO watchlist_cache (
-      user_id, plex_item_id, title, type, year, thumb, source, added_at, matched_rating_key, raw_payload, discover_key
-    )
-    VALUES (@userId, @plexItemId, @title, @type, @year, @thumb, @source, @addedAt, @matchedRatingKey, @rawPayload, @discoverKey)
-    ON CONFLICT(user_id, plex_item_id) DO UPDATE SET
-      title = excluded.title,
-      year = excluded.year,
-      thumb = excluded.thumb,
-      matched_rating_key = COALESCE(excluded.matched_rating_key, matched_rating_key),
-      source = excluded.source,
-      raw_payload = excluded.raw_payload,
-      discover_key = COALESCE(excluded.discover_key, discover_key),
-      added_at = CASE
-        WHEN added_at = '2001-01-01T00:00:00.000Z' THEN excluded.added_at
-        ELSE added_at
-      END
-  `).run({ userId, ...item, rawPayload: JSON.stringify(item), discoverKey });
-  upsertMediaItemIdentifiers(db, item);
+  db.transaction(() => {
+    const { changed, rawPayload } = reconcileWatchlistIdentity(db, userId, item, getWatchlistItem(db, userId, item.plexItemId));
+    upsertMediaItemIdentifiers(db, item);
+    db.prepare(`
+      INSERT INTO watchlist_cache (
+        user_id, plex_item_id, title, type, year, thumb, source, added_at, matched_rating_key, raw_payload, discover_key
+      )
+      VALUES (@userId, @plexItemId, @title, @type, @year, @thumb, @source, @addedAt, @matchedRatingKey, @rawPayload, @discoverKey)
+      ON CONFLICT(user_id, plex_item_id) DO UPDATE SET
+        title = excluded.title,
+        type = excluded.type,
+        year = excluded.year,
+        thumb = excluded.thumb,
+        matched_rating_key = CASE WHEN @identityChanged THEN excluded.matched_rating_key
+          ELSE COALESCE(excluded.matched_rating_key, matched_rating_key) END,
+        source = excluded.source,
+        raw_payload = excluded.raw_payload,
+        discover_key = CASE WHEN @identityChanged THEN excluded.discover_key ELSE COALESCE(excluded.discover_key, discover_key) END,
+        added_at = CASE
+          WHEN added_at = '2001-01-01T00:00:00.000Z' THEN excluded.added_at
+          ELSE added_at
+        END
+    `).run({ userId, ...item, rawPayload, discoverKey, identityChanged: Number(changed) });
+  })();
 }
 
 export function replaceWatchlistItems(db: Database.Database, userId: number, items: WatchlistItem[]): void {
@@ -339,10 +344,16 @@ export function replaceWatchlistItems(db: Database.Database, userId: number, ite
   `);
 
   db.transaction(() => {
+    const previous = new Map(getWatchlistItems(db, userId).map((item) => [item.plexItemId, item]));
+    const rows = items.map((item) => {
+      const oldItem = previous.get(item.plexItemId) ?? null;
+      const { changed, rawPayload } = reconcileWatchlistIdentity(db, userId, item, oldItem);
+      if (changed || !oldItem) upsertMediaItemIdentifiers(db, item);
+      return { userId, ...item, rawPayload, discoverKey: item.discoverKey ?? null };
+    });
     del.run(userId);
-    for (const item of items) {
-      insert.run({ userId, ...item, rawPayload: JSON.stringify(item), discoverKey: item.discoverKey ?? null });
-    }
+    for (const row of rows) insert.run(row);
+    clearUntrackedSeerrObservations(db, userId);
   })();
 }
 
@@ -363,20 +374,72 @@ export function getWatchlistItems(db: Database.Database, userId?: number): Watch
     WatchlistItem & { rawPayload: string }
   >;
 
-  return rows.map(({ rawPayload, ...row }) => {
+  return rows.map(rowToWatchlistItem);
+}
+
+function rowToWatchlistItem({ rawPayload, ...row }: WatchlistItem & { rawPayload: string }): WatchlistItem {
+  try {
+    const parsed = JSON.parse(rawPayload) as Partial<WatchlistItem>;
+    return {
+      ...row,
+      guids: Array.isArray(parsed.guids) ? parsed.guids : undefined,
+      discoverKey: row.discoverKey,
+      releaseDate: typeof parsed.releaseDate === "string" ? parsed.releaseDate : null
+    };
+  } catch {
+    return row;
+  }
+}
+
+export function getWatchlistItem(db: Database.Database, userId: number, plexItemId: string): WatchlistItem | null {
+  const row = db.prepare(`
+    SELECT plex_item_id AS plexItemId, title, type, year, thumb, source, added_at AS addedAt,
+           matched_rating_key AS matchedRatingKey, raw_payload AS rawPayload, discover_key AS discoverKey
+    FROM watchlist_cache WHERE user_id = ? AND plex_item_id = ?
+  `).get(userId, plexItemId) as (WatchlistItem & { rawPayload: string }) | undefined;
+  return row ? rowToWatchlistItem(row) : null;
+}
+
+export function hasAvailableWatchlistAlias(
+  db: Database.Database, userId: number, item: WatchlistItem, availability: Map<string, Set<string>>, manualRequest: boolean
+): boolean {
+  const tmdbId = extractTmdbId(item.guids ?? []);
+  if (tmdbId === null) return false;
+  // Automatic work includes all tracked owners; manual checks follow the UI.
+  const user = db.prepare("SELECT enabled FROM users WHERE id = ?").get(userId) as { enabled: number } | undefined;
+  const allTracked = !manualRequest && getAppSettings(db).trackAllUsers;
+  const scope = `${allTracked ? "tracked" : user?.enabled ? "enabled" : userId}:${item.type}`;
+  let available = availability.get(scope);
+  if (!available) {
+    const { sql, params } = allTracked ? { sql: "1 = 1", params: [] } : buildWhereClause({ allowSelectedDisabledOnly: !user?.enabled, userId });
+    const rows = loadWatchlistItemSummaries(db, `${sql} AND w.type = ?`, [...params, item.type]);
+    available = new Set(buildMergedWatchlistGroups(rows).filter((group) => group.plexAvailable)
+      .flatMap((group) => Array.from(group.memberItemIds)));
+    availability.set(scope, available);
+  }
+  return available.has(item.plexItemId);
+}
+
+export function hasConflictingWatchlistIdentity(db: Database.Database, item: WatchlistItem): boolean {
+  // Use the compound owner/item index for eligibility checks.
+  const rows = db.prepare(`
+    SELECT w.plex_item_id AS plexItemId, w.added_at AS addedAt, w.type, w.raw_payload AS rawPayload
+    FROM users u CROSS JOIN watchlist_cache w
+    WHERE w.user_id = u.id AND w.plex_item_id = ?
+  `).all(item.plexItemId) as Array<{ plexItemId: string; addedAt: string; type: string; rawPayload: string }>;
+  const ids = new Set(extractTmdbIds(item.guids ?? []));
+  for (const row of rows) {
+    if (row.type !== item.type) return true;
     try {
-      const parsed = JSON.parse(rawPayload) as Partial<WatchlistItem>;
-      return {
-        ...row,
-        // guids and releaseDate are stored only in raw_payload — wide/variable-length data not needed for SQL filtering.
-        guids: Array.isArray(parsed.guids) ? parsed.guids : undefined,
-        discoverKey: row.discoverKey,
-        releaseDate: typeof parsed.releaseDate === "string" ? parsed.releaseDate : null
-      };
+      const payload = JSON.parse(row.rawPayload) as Partial<WatchlistItem> & { lastKnownTmdbId?: number };
+      if (Array.isArray(payload.guids)) for (const id of extractTmdbIds(payload.guids)) ids.add(id);
+      if (payload.lastKnownTmdbId) ids.add(payload.lastKnownTmdbId);
     } catch {
-      return row;
+      // Unparseable metadata does not establish a conflicting identity.
     }
-  });
+    if (ids.size > 1) return true;
+  }
+  return ids.size > 1;
 }
 
 export function getWatchlistGrouped(
@@ -424,7 +487,9 @@ export function getWatchlistGrouped(
   const seerrRequestedItemIds = listSeerrRequestedPlexItemIds(db, itemRows.map((row) => row.plexItemId));
   const allItems = buildMergedWatchlistGroups(itemRows);
   for (const item of allItems) {
-    item.seerrRequested = Array.from(item.memberItemIds).some((memberItemId) =>
+    const known = [...item.userItemIds.values()].filter((alias) => alias.tmdbId != null);
+    const ids = known.length ? known.map((alias) => alias.plexItemId) : [...item.memberItemIds];
+    item.seerrRequested = ids.some((memberItemId) =>
       seerrRequestedItemIds.has(memberItemId.trim().toLowerCase())
     );
   }
@@ -529,6 +594,9 @@ export function getWatchlistGrouped(
       })
       .map(([itemUserId, addedAt]) => ({
         userId: itemUserId,
+        plexItemId: item.userItemIds.get(itemUserId)!.plexItemId,
+        tmdbId: item.userItemIds.get(itemUserId)!.tmdbId,
+        mediaType: item.userItemIds.get(itemUserId)!.mediaType,
         displayName: userLookup.get(itemUserId)?.displayName ?? `User ${itemUserId}`,
         avatarUrl: userLookup.get(itemUserId)?.avatarUrl ?? null,
         addedAt
@@ -713,6 +781,9 @@ export function clearActivityCache(db: Database.Database): number {
 export function deleteWatchlistItemsForUsers(db: Database.Database, userIds: number[]): number {
   if (userIds.length === 0) return 0;
   const placeholders = userIds.map(() => "?").join(", ");
-  const result = db.prepare(`DELETE FROM watchlist_cache WHERE user_id IN (${placeholders})`).run(...userIds);
-  return result.changes;
+  return db.transaction(() => {
+    const result = db.prepare(`DELETE FROM watchlist_cache WHERE user_id IN (${placeholders})`).run(...userIds);
+    for (const userId of userIds) clearUntrackedSeerrObservations(db, userId);
+    return result.changes;
+  })();
 }

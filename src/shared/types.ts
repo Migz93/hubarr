@@ -158,6 +158,9 @@ export interface RichItemMetadata {
 
 export interface WatchlistUser {
   userId: number;
+  plexItemId: string;
+  tmdbId: number | null;
+  mediaType: MediaType;
   displayName: string;
   avatarUrl: string | null;
   addedAt: string;
@@ -430,7 +433,7 @@ export interface PlexConfigPayload {
 // Seerr integration
 // ---------------------------------------------------------------------------
 
-export type SeerrMappingStatus = "manual" | "auto" | "unlinked" | "ambiguous" | "missing";
+export type SeerrMappingStatus = "manual" | "manual_pending" | "auto" | "unlinked" | "ambiguous" | "missing";
 
 export type SeerrRequestOutcome =
   | "created"
@@ -448,6 +451,7 @@ export interface SeerrUser {
   username: string | null;
   displayName: string | null;
   plexUsername: string | null;
+  plexId?: number | null;
 }
 
 /** Per-user Seerr mapping record as seen by the client. */
@@ -459,6 +463,7 @@ export interface SeerrUserLink {
   mappingStatus: SeerrMappingStatus;
   autoRequestEnabledOverride: boolean | null;
   autoRequestEnabled: boolean;
+  connectionId?: string | null;
 }
 
 /** Per-user per-item Seerr request state. */
@@ -477,21 +482,36 @@ export interface SeerrRequestState {
   updatedAt: string;
 }
 
+/** The item modal may retry an unresolved automatic mapping on demand. */
+export interface SeerrRequestStateView extends SeerrRequestState {
+  canResolveMapping?: boolean;
+}
+
+export interface SeerrRequestStateDetails {
+  states: SeerrRequestStateView[];
+  eligibleUserIds: number[];
+}
+
 /** Seerr settings sent to the client (API key never exposed). */
 export interface SeerrSettingsView {
+  connectionId: string | null;
   enabled: boolean;
   baseUrl: string;
   apiKeyConfigured: boolean;
   autoRequestEnabled: boolean;
+  autoImportPlexUsers: boolean;
   useServiceAccount: boolean;
   serviceAccountSeerrUserId: number | null;
 }
 
 /** Payload accepted by PATCH /api/settings/seerr */
 export interface SeerrSettingsPatch {
+  connectionId?: string | null;
   enabled?: boolean;
   baseUrl?: string;
   apiKey?: string;
   autoRequestEnabled?: boolean;
+  autoImportPlexUsers?: boolean;
   useServiceAccount?: boolean;
+  reconcileServiceAccount?: boolean;
 }

@@ -259,6 +259,19 @@ const migrations: Migration[] = [
         db.pragma(`secure_delete = ${previousSecureDelete}`);
       }
     }
+  },
+  {
+    version: 4,
+    up(db) {
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_watchlist_cache_lower_plex_item_id ON watchlist_cache(lower(plex_item_id));
+        DELETE FROM seerr_request_state WHERE outcome IN ('already_requested', 'already_available', 'added_directly');
+        ALTER TABLE seerr_request_state ADD COLUMN media_type TEXT CHECK(media_type IN ('movie', 'show'));
+        UPDATE seerr_request_state SET media_type = (
+          SELECT type FROM watchlist_cache w WHERE w.user_id = seerr_request_state.user_id AND w.plex_item_id = seerr_request_state.plex_item_id
+        );
+      `);
+    }
   }
 ];
 

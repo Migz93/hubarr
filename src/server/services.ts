@@ -1,3 +1,4 @@
+import { PendingWork } from "./shutdown.js";
 import crypto from "node:crypto";
 import type {
   AppSettings,
@@ -18,7 +19,7 @@ import type { SeerrStoredSettings } from "./db/settings.js";
 import { ImageCacheService } from "./image-cache.js";
 import { Logger } from "./logger.js";
 import { PlexIntegration, WATCHLIST_DATE_UNKNOWN_SENTINEL, type PlexDiscoverEpisodeRef, type PlexEpisodeRef, type PlexLibraryItemMatch, type ResolvedWatchlistItem } from "./integrations/plex.js";
-import { SeerrIntegration, extractTmdbId } from "./integrations/seerr.js";
+import { SeerrIntegration, extractTmdbId, type SeerrCheckResult } from "./integrations/seerr.js";
 import { RssCache, type RssFeedItem } from "./rss-cache.js";
 import { buildOrderMismatchMeta, ratingKeyOrderMatches } from "./utils/collection-order.js";
 
@@ -76,12 +77,26 @@ function isCustomCollectionSort(sortOrder: CollectionSortOrder): boolean {
 
 type SeerrRequestSyncScope =
   | { mode: "all"; triggeredBy: "manual" | "full" }
+  | { mode: "all"; triggeredBy: "settings"; settingsRevision: string | null }
   | { mode: "user"; userId: number; triggeredBy: "user" }
-  | { mode: "items"; userId: number; items: WatchlistItem[]; triggeredBy: "rss" };
+  | { mode: "items"; userId: number; items: WatchlistItem[]; triggeredBy: "rss" }
+  | { mode: "item"; userId: number; plexItemId: string; mediaType: WatchlistItem["type"]; tmdbId: number;
+      triggeredBy: "manual"; settingsRevision: string | null; plexRevision: string | null; manualSeerrUserId: number | null }
+  | { mode: "mappings"; triggeredBy: "manual"; settingsRevision: string | null; plexRevision: string | null };
 
 type SeerrRequestProcessingOptions = {
   requireAutoRequest: boolean;
+  manualRequest: boolean;
+  manualSeerrUserId: number | null;
 };
+
+type SeerrMappingResolution =
+  | { existing: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>; mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>> }
+  | { mediaError: string };
+
+class SeerrUserImportError extends Error {}
+
+type SeerrMappingFailure = { message: string; reason: "user_import_failed" | "user_mapping_failed" };
 
 type SeerrRequestWorkItem = { user: UserRecord; items: WatchlistItem[] };
 
@@ -205,7 +220,8 @@ export class HubarrServices {
   constructor(
     private readonly db: HubarrDatabase,
     private readonly logger: Logger,
-    private readonly imageCache: ImageCacheService
+    private readonly imageCache: ImageCacheService,
+    private readonly work = new PendingWork()
   ) {}
 
   getPlexIntegration() {
@@ -213,11 +229,11 @@ export class HubarrServices {
     if (!settings) {
       throw new Error("Plex is not configured yet.");
     }
-    return new PlexIntegration(settings, this.logger);
+    return new PlexIntegration(settings, this.logger, this.work);
   }
 
   validatePlexSettings(input: PlexSettingsInput) {
-    return new PlexIntegration(input, this.logger).validate();
+    return new PlexIntegration(input, this.logger, this.work).validate();
   }
 
   private updateRunProgressSummary(
@@ -380,7 +396,7 @@ export class HubarrServices {
       const timer = new Promise<T>((_, reject) => {
         timerId = setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms);
       });
-      return Promise.race([promise, timer]).finally(() => clearTimeout(timerId));
+      return Promise.race([this.work.track(promise), timer]).finally(() => clearTimeout(timerId));
     };
 
     session.promise = (async () => {
@@ -417,7 +433,7 @@ export class HubarrServices {
         const failures: string[] = [];
 
         const onboardingLimit = pLimit(PLEX_SYNC_CONCURRENCY);
-        await Promise.all(trackedUsers.map((user) =>
+        await this.work.all(trackedUsers.map((user) =>
           onboardingLimit(async () => {
             const syncPromise = this.syncUser(user, runId);
             let timedOut = false;
@@ -976,7 +992,7 @@ export class HubarrServices {
     // lookups can resolve activity rows without hand-written fallback chains.
     const [rawItems, selfPlexUuid] = await (async () => {
       if (friend.isSelf) {
-        const [items, uuid] = await Promise.all([
+        const [items, uuid] = await this.work.all([
           plex.fetchSelfWatchlist(),
           plex.fetchSelfPlexUuid()
         ]);
@@ -985,7 +1001,7 @@ export class HubarrServices {
       return [await plex.fetchUserWatchlist(friend.plexUserId), null] as const;
     })();
 
-    const [movieItems, showItems] = await Promise.all([
+    const [movieItems, showItems] = await this.work.all([
       plex.resolveWatchlistItems(rawItems, "movie", movieLibraryId),
       plex.resolveWatchlistItems(rawItems, "show", showLibraryId)
     ]);
@@ -1067,7 +1083,7 @@ export class HubarrServices {
     const plexSettings = this.db.getPlexSettings();
     if (plexSettings) {
       const imageLimit = pLimit(5);
-      await Promise.all(mergedWithDates.map((item) =>
+      await this.work.all(mergedWithDates.map((item) =>
         imageLimit(async () => {
           try {
             if (!item.thumb) return;
@@ -1235,10 +1251,26 @@ export class HubarrServices {
       return item.action === "collection.publish" ||
         item.action === "watchlist.cleanup.removed" ||
         item.action === "seerr.request.created" ||
+        item.action === "seerr.user.linked" ||
         (item.action === "seerr.request.existing" && (item.details as { stateChanged?: unknown }).stateChanged === true);
     }) ?? false;
 
     return hasChanges ? "changes" : "no_changes";
+  }
+
+  private reconcileSeerrRequestObservations(states: SeerrRequestState[], requests: SeerrCheckResult["observedRequests"]): void {
+    if (requests) this.db.clearStaleTerminalObservations(states.filter((state) => state.seerrRequestId != null &&
+      !requests.some((request) => request.id === state.seerrRequestId &&
+        (request.requestedBy?.id == null || request.requestedBy.id === state.effectiveSeerrUserId))));
+  }
+
+  private confirmedSeerrRequest(
+    previous: SeerrRequestState | null, requester: number | null, tmdbId: number, requests: SeerrCheckResult["observedRequests"]
+  ): SeerrRequestState | null {
+    if (!previous?.effectiveSeerrUserId || previous.tmdbId !== tmdbId || previous.seerrRequestId == null) return null;
+    const createdProof = (!requester || requester === previous.effectiveSeerrUserId) && previous.outcome === "created";
+    return (requests === undefined ? createdProof : requests.some((request) => request.id === previous.seerrRequestId &&
+      (request.requestedBy?.id === previous.effectiveSeerrUserId || (request.requestedBy?.id == null && createdProof)))) ? previous : null;
   }
 
   private seerrRequestStateChanged(before: SeerrRequestState | null, after: SeerrRequestState): boolean {
@@ -1692,7 +1724,7 @@ export class HubarrServices {
     const limit = pLimit(PLEX_SYNC_CONCURRENCY);
     let completed = 0;
 
-    await Promise.all(friends.map((friend) =>
+    await this.work.all(friends.map((friend) =>
       limit(async () => {
         const rssDateMap = rssMaps
           ? (friend.isSelf ? rssMaps.self : (rssMaps.byAuthor.get(friend.plexUserId) ?? new Map()))
@@ -1866,7 +1898,7 @@ export class HubarrServices {
     const publishLimit = pLimit(PLEX_SYNC_CONCURRENCY);
     let publishCompleted = 0;
 
-    await Promise.all(friends.map((friend) =>
+    await this.work.all(friends.map((friend) =>
       publishLimit(async () => {
         try {
           const publishFailures = await this.publishUserCollections(friend, this.db.getWatchlistItems(friend.id), runId, force, plex);
@@ -2286,7 +2318,7 @@ export class HubarrServices {
   }
 
   private async shouldRemoveWatchedShow(item: WatchlistItem, plex: PlexIntegration, addedAtMs: number, selfServerAccountId: string) {
-    const [localEpisodes, discoverEpisodes] = await Promise.all([
+    const [localEpisodes, discoverEpisodes] = await this.work.all([
       plex.fetchLocalShowEpisodes(item.matchedRatingKey!),
       plex.fetchDiscoverShowEpisodes(item)
     ]);
@@ -2332,7 +2364,7 @@ export class HubarrServices {
     // the play history API — only used in logging meta, not in the removal decision.
     const watchedByMetadataKeys = new Set<string>();
     const historyLimit = pLimit(PLEX_SYNC_CONCURRENCY);
-    await Promise.all(discoverEpisodes.map((episode) =>
+    await this.work.all(discoverEpisodes.map((episode) =>
       historyLimit(async () => {
         const localEpisode = localBySeasonEpisode.get(buildEpisodeKey(episode));
         if (!localEpisode) return;
@@ -2396,7 +2428,7 @@ export class HubarrServices {
   }> {
     const plex = this.getPlexIntegration();
 
-    const [selfResult, friendsResult] = await Promise.all([
+    const [selfResult, friendsResult] = await this.work.all([
       plex.fetchRssUrl("watchlist", ownerToken).then((url) =>
         url ? plex.fetchRssFeedItems(url) : null
       ),
@@ -2457,7 +2489,7 @@ export class HubarrServices {
       return;
     }
 
-    const plex = new PlexIntegration(plexSettings, this.logger);
+    const plex = new PlexIntegration(plexSettings, this.logger, this.work);
     const lastState = this.db.getJobRunState("activity-cache-fetch");
     const since = lastState?.lastRunAt ?? null;
     const isInitial = since === null;
@@ -2515,7 +2547,7 @@ export class HubarrServices {
 
     const label = friend.isSelf ? "self" : friend.displayName;
     const runId = this.db.createSyncRun("user", `Activity-date backfill for ${label}.`);
-    const plex = new PlexIntegration(plexSettings, this.logger);
+    const plex = new PlexIntegration(plexSettings, this.logger, this.work);
     const stateId = `activity-date-backfill:${friend.id}`;
     const savedState = this.db.getJobRunState(stateId);
     let after = savedState?.lastRunAt ?? null;
@@ -2673,7 +2705,7 @@ export class HubarrServices {
       }
       this.logger.info("RSS initialization started");
       const plex = this.getPlexIntegration();
-      await Promise.all([this.initSelfRss(plex, owner.plexToken), this.initUsersRss(plex, owner.plexToken)]);
+      await this.work.all([this.initSelfRss(plex, owner.plexToken), this.initUsersRss(plex, owner.plexToken)]);
       this.logger.info("RSS initialization complete", {
         selfPrimed: this.selfRssPrimed,
         friendsPrimed: this.usersRssPrimed
@@ -2743,7 +2775,7 @@ export class HubarrServices {
       if (!this.selfRssPrimed || !this.usersRssPrimed) {
         const owner = this.db.getPlexOwner();
         if (owner) {
-          await Promise.all([
+          await this.work.all([
             !this.selfRssPrimed ? this.initSelfRss(plex, owner.plexToken) : Promise.resolve(),
             !this.usersRssPrimed ? this.initUsersRss(plex, owner.plexToken) : Promise.resolve()
           ]);
@@ -3296,10 +3328,13 @@ export class HubarrServices {
 
   private isSeerrRequestWorkEnabled(userId: number): boolean {
     const link = this.db.getSeerrUserLink(userId);
-    return Boolean(link?.autoRequestEnabled && link.effectiveSeerrUserId);
+    const settings = this.db.getSeerrSettings();
+    const autoRequest = link?.autoRequestEnabledOverride ?? settings.autoRequestEnabled;
+    return autoRequest && (Boolean(link?.effectiveSeerrUserId) || link?.manualSeerrUserId == null);
   }
 
   private buildSeerrRequestWork(scope: SeerrRequestSyncScope): SeerrRequestWorkItem[] {
+    if (scope.mode === "mappings") return [];
     if (scope.mode === "all") {
       const { trackedUsers } = this.getUserScopes();
       return trackedUsers
@@ -3316,6 +3351,21 @@ export class HubarrServices {
       throw new Error("User not found.");
     }
 
+    if (scope.mode === "item") {
+      const item = this.db.getWatchlistItems(user.id).find((entry) => entry.plexItemId === scope.plexItemId);
+      if (!item) throw new Error("Watchlist item not found for this user.");
+      if (item.type !== scope.mediaType || extractTmdbId(item.guids ?? []) !== scope.tmdbId) {
+        throw new Error("Watchlist media identity changed before the queued manual request. Retry using the current item.");
+      }
+      if (item.matchedRatingKey) throw new Error("This item is already available in Plex. No request submitted.");
+      const link = this.db.getSeerrUserLink(user.id);
+      if ((link?.manualSeerrUserId ?? null) !== scope.manualSeerrUserId) {
+        throw new Error("Seerr mapping changed before the queued manual request. Retry the request.");
+      }
+      if (!link?.effectiveSeerrUserId && link?.manualSeerrUserId != null) return [];
+      return [{ user, items: [item] }];
+    }
+
     if (!this.isSeerrRequestWorkEnabled(user.id)) {
       return [];
     }
@@ -3330,12 +3380,13 @@ export class HubarrServices {
     }].filter((entry) => entry.items.length > 0);
   }
 
-  private dedupeSeerrRequestWork(work: SeerrRequestWorkItem[]): SeerrRequestWorkItem[] {
+  private dedupeSeerrRequestWork(work: SeerrRequestWorkItem[], manualRequest: boolean): SeerrRequestWorkItem[] {
     return work.map((entry) => {
       const byItem = new Map<string, WatchlistItem>();
       for (const item of entry.items) {
+        if (!this.isCurrentMissingSeerrItem(entry.user.id, item, manualRequest)) continue;
         const tmdbId = extractTmdbId(item.guids ?? []);
-        const key = tmdbId !== null ? `tmdb:${tmdbId}` : `plex:${item.plexItemId}`;
+        const key = tmdbId !== null ? `tmdb:${item.type}:${tmdbId}` : `plex:${item.plexItemId}`;
         if (!byItem.has(key)) {
           byItem.set(key, item);
         }
@@ -3346,13 +3397,16 @@ export class HubarrServices {
   }
 
   async runSeerrRequestSync(scope: SeerrRequestSyncScope = { mode: "all", triggeredBy: "manual" }): Promise<void> {
-    const previousRun = this.seerrRequestSyncQueue.catch(() => undefined);
-    const queuedRun = previousRun.then(() => this.runSeerrRequestSyncNow(scope));
-    this.seerrRequestSyncQueue = queuedRun.catch(() => undefined);
+    await this.enqueueSeerrRequestSync(scope);
+  }
+
+  private enqueueSeerrRequestSync(scope: SeerrRequestSyncScope): Promise<number> {
+    const queuedRun = this.seerrRequestSyncQueue.then(() => this.runSeerrRequestSyncNow(scope));
+    this.seerrRequestSyncQueue = queuedRun.then(() => undefined, () => undefined);
     return queuedRun;
   }
 
-  private async runSeerrRequestSyncNow(scope: SeerrRequestSyncScope): Promise<void> {
+  private async runSeerrRequestSyncNow(scope: SeerrRequestSyncScope): Promise<number> {
     const runId = this.db.createSyncRun("seerr", "Seerr request sync started.");
     const startedAt = Date.now();
     this.seerrRequestSyncActiveRuns++;
@@ -3363,7 +3417,13 @@ export class HubarrServices {
     });
 
     try {
-      let connection = this.getConfiguredSeerrSettings();
+      const revision = this.db.getSeerrSettingsRevision();
+      const plexRevision = this.db.getPlexSettingsRevision();
+      if ((scope.mode === "item" || scope.mode === "mappings") &&
+          (scope.settingsRevision !== revision || scope.plexRevision !== plexRevision)) {
+        throw new Error("Integration connection changed before the queued manual request. Retry using the current connection.");
+      }
+      const connection = this.getConfiguredSeerrSettings();
       if (!connection) {
         this.db.completeSyncRun(runId, "success", "Seerr request sync skipped: Seerr is not configured.", null, "no_changes");
         this.db.saveJobRunState("seerr-request-sync", {
@@ -3374,12 +3434,49 @@ export class HubarrServices {
           mode: scope.mode,
           triggeredBy: scope.triggeredBy
         });
-        return;
+        return runId;
+      }
+
+      if (scope.triggeredBy === "settings" && revision !== scope.settingsRevision) {
+        this.db.completeSyncRun(runId, "success", "Seerr settings changed before user matching.", null, "no_changes");
+        this.db.saveJobRunState("seerr-request-sync", {
+          lastRunAt: new Date().toISOString(), lastRunStatus: "success"
+        });
+        return runId;
+      }
+
+      if (scope.triggeredBy === "settings" || connection.mappingRefreshRequired) {
+        try {
+          const users = await this.buildSeerrIntegration(connection.baseUrl, connection.apiKey).getUsers();
+          if (this.db.getSeerrSettingsRevision() === revision) {
+            await this.syncSeerrUserMappings(users);
+            if (this.db.getSeerrSettingsRevision() === revision && connection.mappingRefreshRequired) {
+              this.db.updateSeerrSettings({ mappingRefreshRequired: false });
+            }
+          }
+        } catch (err) {
+          if (connection.mappingRefreshRequired) throw err;
+          this.logger.warn("Seerr auto-match sync failed after settings update", {
+            message: err instanceof Error ? err.message : String(err)
+          });
+        }
+        if (this.db.getSeerrSettingsRevision() !== revision || this.db.getPlexSettingsRevision() !== plexRevision) {
+          if (scope.mode === "item" || scope.mode === "mappings") {
+            throw new Error("Integration connection changed during the queued manual request. Retry using the current connection.");
+          }
+          this.db.completeSyncRun(runId, "success", "Integration settings changed during user matching.", null, "no_changes");
+          this.db.saveJobRunState("seerr-request-sync", {
+            lastRunAt: new Date().toISOString(),
+            lastRunStatus: "success"
+          });
+          return runId;
+        }
       }
 
       const rawWork = this.buildSeerrRequestWork(scope);
-      const work = this.dedupeSeerrRequestWork(rawWork);
-      const requireAutoRequest = scope.mode !== "all";
+      const manualRequest = scope.mode === "item";
+      const work = this.dedupeSeerrRequestWork(rawWork, manualRequest);
+      const requireAutoRequest = scope.mode !== "all" && !manualRequest;
       const itemCount = work.reduce((sum, entry) => sum + entry.items.length, 0);
       const rawItemCount = rawWork.reduce((sum, entry) => sum + entry.items.length, 0);
       let processedUsers = 0;
@@ -3395,16 +3492,17 @@ export class HubarrServices {
       });
 
       for (const entry of work) {
-        // A settings edit can take effect while the previous user's requests are in flight.
-        if (processedUsers > 0) connection = this.getConfiguredSeerrSettings();
-        if (!connection) break;
-        await this.processSeerrRequestsForUser(entry.user, entry.items, runId, { requireAutoRequest }, connection);
+        if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired ||
+            this.db.getPlexSettingsRevision() !== plexRevision) break;
+        await this.processSeerrRequestsForUser(entry.user, entry.items, runId, {
+          requireAutoRequest, manualRequest, manualSeerrUserId: scope.mode === "item" ? scope.manualSeerrUserId : null
+        }, connection);
         processedUsers++;
         this.updateRunProgressSummary(runId, "seerr", processedUsers, work.length);
       }
 
       const summary = processedUsers < work.length
-        ? `Seerr request sync stopped after ${processedUsers} of ${work.length} user(s) because Seerr is no longer configured.`
+        ? `Seerr request sync stopped after ${processedUsers} of ${work.length} user(s) because integration settings changed.`
         : itemCount > 0
           ? `Seerr request sync finished for ${work.length} user(s) and ${itemCount} missing item(s).`
           : "Seerr request sync: 0 missing items.";
@@ -3420,6 +3518,7 @@ export class HubarrServices {
         itemCount,
         durationMs: Date.now() - startedAt
       });
+      return runId;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.db.completeSyncRun(runId, "error", "Seerr request sync failed.", message);
@@ -3452,28 +3551,187 @@ export class HubarrServices {
    * Updates auto_matched_seerr_user_id and recomputes effective IDs.
    * Manual overrides are always preserved.
    */
-  async syncSeerrUserMappings(seerrUsers: SeerrUser[]): Promise<void> {
+  private async syncSeerrUserMappings(seerrUsers: SeerrUser[]): Promise<void> {
     const users = this.db.listUsers();
+    const revision = this.db.getSeerrSettingsRevision();
+    const plexRevision = this.db.getPlexSettingsRevision();
+    const hasPlexIds = seerrUsers.some((entry) => entry.plexId != null);
+    let plex: PlexIntegration | undefined;
 
     for (const user of users) {
-      const match = SeerrIntegration.autoMatchUser(seerrUsers, user.username);
-      const existing = this.db.getSeerrUserLink(user.id);
+      let plexId = this.db.getUserPlexNumericId(user.id);
+      let match = SeerrIntegration.autoMatchUser(seerrUsers, plexId);
+      if (hasPlexIds && !plexId) {
+        try {
+          plex ??= this.getPlexIntegration();
+          const resolvedId = await plex.findSeerrPlexAccountId(user);
+          if (!resolvedId) throw new Error("Could not resolve a Plex account ID with access to the configured server.");
+          plexId = resolvedId;
+          match = SeerrIntegration.autoMatchUser(seerrUsers, plexId);
+        } catch (err) {
+          this.logger.debug("Could not resolve Plex account ID during Seerr user matching", {
+            userId: user.id,
+            error: err instanceof Error ? err.message : String(err)
+          });
+          match = null;
+        }
+      }
 
-      // Only update auto-match; never overwrite a manual override
-      this.db.upsertSeerrUserLink({
+      if (this.db.getSeerrSettingsRevision() !== revision) return;
+      if (this.db.getPlexSettingsRevision() !== plexRevision) {
+        throw new Error("Plex connection changed during Seerr user matching.");
+      }
+      const currentUser = this.db.getUser(user.id);
+      if (!currentUser) continue;
+      if (currentUser.username !== user.username) {
+        this.db.upsertSeerrUserLink({ userId: user.id, autoMatchedSeerrUserId: null });
+        continue;
+      }
+      if (plexId) this.db.upsertUserIdentifierAlias(user.id, plexId);
+      const saved = this.db.upsertSeerrUserLink({
         userId: user.id,
-        autoMatchedSeerrUserId: match?.id ?? null,
-        manualSeerrUserId: existing?.manualSeerrUserId ?? null,
-        autoRequestEnabledOverride: existing?.autoRequestEnabledOverride ?? null
+        autoMatchedSeerrUserId: match?.id ?? null
       });
+      if (saved.effectiveSeerrUserId !== null) this.db.deleteSkippedUnlinkedSeerrRequestStatesForUser(user.id);
 
       this.logger.info("Seerr user auto-match updated", {
         userId: user.id,
         displayName: user.displayName,
         autoMatchedSeerrUserId: match?.id ?? null,
-        matchedVia: match ? (match.plexUsername?.toLowerCase() === user.username.toLowerCase() ? "plexUsername" : "username") : null
+        matchedVia: match ? "plexId" : null
       });
     }
+  }
+
+  private isSameRequestConnection(seerrSettings: SeerrStoredSettings, plexRevision: string | null): boolean {
+    const current = this.db.getSeerrSettings();
+    return current.baseUrl === seerrSettings.baseUrl && current.mappingRefreshId === seerrSettings.mappingRefreshId &&
+      this.db.getPlexSettingsRevision() === plexRevision;
+  }
+
+  private getCurrentSeerrItem(userId: number, item: WatchlistItem): WatchlistItem | null {
+    const current = this.db.getWatchlistItem(userId, item.plexItemId);
+    return current && current.type === item.type &&
+      extractTmdbId(current.guids ?? []) === extractTmdbId(item.guids ?? []) &&
+      !this.db.hasConflictingWatchlistIdentity(current) ? current : null;
+  }
+
+  private isCurrentMissingSeerrItem(userId: number, item: WatchlistItem, manualRequest: boolean): boolean {
+    const current = this.getCurrentSeerrItem(userId, item);
+    return Boolean(current && !current.matchedRatingKey && !this.db.hasAvailableWatchlistAlias(userId, current, manualRequest));
+  }
+
+  private reconcileCachedSeerrMatches(users: SeerrUser[]): void {
+    for (const link of this.db.listSeerrUserLinks()) {
+      if (link.autoMatchedSeerrUserId && SeerrIntegration.autoMatchUser(users,
+        this.db.getUserPlexNumericId(link.userId))?.id !== link.autoMatchedSeerrUserId) {
+        this.db.upsertSeerrUserLink({ userId: link.userId, autoMatchedSeerrUserId: null });
+      }
+    }
+  }
+
+  private async resolveSeerrMappingForRequest(
+    friend: UserRecord,
+    item: WatchlistItem,
+    runId: number,
+    seerr: SeerrIntegration,
+    plexRevision: string | null,
+    manualRequest: boolean
+  ): Promise<SeerrMappingResolution | undefined> {
+    const settingsRevision = this.db.getSeerrSettingsRevision();
+    const connectionCurrent = () => this.db.getSeerrSettingsRevision() === settingsRevision &&
+      this.db.getPlexSettingsRevision() === plexRevision && !this.db.getSeerrSettings().mappingRefreshRequired;
+    const canResolve = () => {
+      const link = this.db.getSeerrUserLink(friend.id);
+      const settings = this.db.getSeerrSettings();
+      const user = this.db.getUser(friend.id);
+      return connectionCurrent() &&
+        user?.username === friend.username && (user.enabled || this.db.getAppSettings().trackAllUsers) &&
+        settings.enabled && this.isCurrentMissingSeerrItem(friend.id, item, manualRequest) &&
+        (manualRequest || (link?.autoRequestEnabledOverride ?? settings.autoRequestEnabled)) &&
+        link?.manualSeerrUserId == null && !link?.effectiveSeerrUserId;
+    };
+
+    if (!canResolve()) return;
+    let existingUsers = await seerr.getUsers();
+    if (!connectionCurrent()) return;
+    this.reconcileCachedSeerrMatches(existingUsers);
+    if (!canResolve()) return;
+    let plexId = this.db.getUserPlexNumericId(friend.id);
+    let match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
+    let imported = false;
+
+    const hasPlexIds = existingUsers.some((user) => user.plexId != null);
+    const settings = this.db.getSeerrSettings();
+    const autoImportEnabled = settings.autoImportPlexUsers &&
+      (this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? settings.autoRequestEnabled);
+    if (!match && !autoImportEnabled && (plexId !== null || !hasPlexIds)) return;
+    if (!match) {
+      const resolvedId = await this.getPlexIntegration().findSeerrPlexAccountId(friend);
+      if (!canResolve()) return;
+      if (!resolvedId) throw new Error("Could not resolve a Plex account ID with access to the configured server.");
+      if (plexId && resolvedId !== plexId) {
+        throw new Error("Current Plex username does not resolve to the verified account ID.");
+      }
+      plexId = resolvedId;
+      this.db.upsertUserIdentifierAlias(friend.id, plexId);
+      match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
+      if (!match) {
+        if (existingUsers.some((user) => user.plexId === Number(plexId) ||
+          (user.plexId == null && user.plexUsername?.trim().toLowerCase() === friend.username.trim().toLowerCase()))) {
+          throw new Error("Seerr account identity is ambiguous or unverified. Select a manual mapping.");
+        }
+        if (!autoImportEnabled || !canResolve()) return;
+        const currentSettings = this.db.getSeerrSettings();
+        if (!currentSettings.autoImportPlexUsers ||
+            !(this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? currentSettings.autoRequestEnabled)) return;
+
+        const tmdbId = extractTmdbId(item.guids ?? []);
+        if (!tmdbId) return;
+        let mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>>;
+        try {
+          mediaInfo = item.type === "movie" ? await seerr.getMovieStatus(tmdbId, true) : await seerr.getTvStatus(tmdbId, true);
+        } catch (err) {
+          if (!canResolve()) return;
+          return { mediaError: err instanceof Error ? err.message : String(err) };
+        }
+        if (!canResolve()) return;
+        const existing = seerr.evaluateMediaInfo(mediaInfo, 0);
+        if (existing) return { existing, mediaInfo };
+        const latestSettings = this.db.getSeerrSettings();
+        if (!latestSettings.autoImportPlexUsers ||
+            !(this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? latestSettings.autoRequestEnabled) ||
+            !this.isCurrentMissingSeerrItem(friend.id, item, false)) return;
+        try {
+          await seerr.importPlexUser(plexId);
+        } catch (err) {
+          throw new SeerrUserImportError(err instanceof Error ? err.message : String(err), { cause: err });
+        }
+
+        existingUsers = await seerr.getUsers();
+        if (!connectionCurrent()) return;
+        this.reconcileCachedSeerrMatches(existingUsers);
+        if (!canResolve()) return;
+        match = SeerrIntegration.autoMatchUser(existingUsers, plexId);
+        imported = true;
+      }
+    }
+
+    if (!canResolve()) return;
+    if (!match || !Number.isSafeInteger(match.id) || match.id <= 0) {
+      throw new Error("Seerr did not return a verified Plex account. Check access or select a manual mapping.");
+    }
+
+    this.db.upsertSeerrUserLink({ userId: friend.id, autoMatchedSeerrUserId: match.id });
+    this.db.deleteSkippedUnlinkedSeerrRequestStatesForUser(friend.id);
+    this.db.addSyncRunItem(runId, "seerr.user.linked", "success", {
+      userId: friend.id,
+      displayName: friend.displayName,
+      seerrUserId: match.id,
+      imported,
+      message: imported ? "Imported Plex user into Seerr and linked account." : "Linked existing Seerr user."
+    }, friend.id);
+    this.logger.info("Seerr watchlist owner linked", { userId: friend.id, seerrUserId: match.id, imported });
   }
 
   /**
@@ -3486,68 +3744,177 @@ export class HubarrServices {
     options: SeerrRequestProcessingOptions,
     seerrSettings: SeerrStoredSettings
   ): Promise<void> {
-    const link = this.db.getSeerrUserLink(friend.id);
-
-    // No Seerr configuration for this user at all — nothing to do
-    if (!link) return;
-
-    // Per-user Seerr auto-request can follow the global setting until explicitly overridden.
-    const autoRequest = link.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled;
+    const settingsRevision = this.db.getSeerrSettingsRevision();
+    const plexRevision = this.db.getPlexSettingsRevision();
+    const connectionIsCurrent = () =>
+      this.db.getSeerrSettingsRevision() === settingsRevision &&
+      this.db.getPlexSettingsRevision() === plexRevision &&
+      !this.db.getSeerrSettings().mappingRefreshRequired;
+    const seerr = new SeerrIntegration(
+      { baseUrl: seerrSettings.baseUrl, apiKey: seerrSettings.apiKey },
+      this.logger
+    );
+    const assertManualMappingCurrent = () => {
+      if (options.manualRequest &&
+          (this.db.getSeerrUserLink(friend.id)?.manualSeerrUserId ?? null) !== options.manualSeerrUserId) {
+        throw new Error("Seerr mapping changed during the queued manual request. Retry the request.");
+      }
+    };
+    assertManualMappingCurrent();
+    let link = this.db.getSeerrUserLink(friend.id);
+    if (link?.effectiveSeerrUserId && link.manualSeerrUserId == null) {
+      try {
+        const users = await seerr.getUsers();
+        if (!connectionIsCurrent()) return;
+        this.reconcileCachedSeerrMatches(users);
+        link = this.db.getSeerrUserLink(friend.id);
+      } catch (err) {
+        assertManualMappingCurrent();
+        this.db.addSyncRunItem(runId, "seerr.request.failed", "error", {
+          userId: friend.id, outcome: "failed", error: err instanceof Error ? err.message : String(err)
+        }, friend.id);
+        return;
+      }
+    }
+    assertManualMappingCurrent();
+    const autoRequest = link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled;
+    const requestEnabled = options.manualRequest || autoRequest;
+    const canResolveMapping = requestEnabled && link?.manualSeerrUserId == null;
+    if (!link && !canResolveMapping) return;
 
     if (options.requireAutoRequest && !autoRequest) {
       this.logger.debug("Seerr request sync skipped for user — auto-request is disabled", {
         userId: friend.id,
         displayName: friend.displayName,
         globalAutoRequest: seerrSettings.autoRequestEnabled,
-        userOverride: link.autoRequestEnabledOverride,
+        userOverride: link?.autoRequestEnabledOverride,
         itemCount: missingItems.length
       });
       return;
     }
 
-    if (!link.effectiveSeerrUserId) {
-      // Only record skipped state when auto-request is on — otherwise it's noise
-      if (autoRequest) {
-        for (const item of missingItems) {
-          this.db.upsertSeerrRequestState({
-            userId: friend.id,
-            plexItemId: item.plexItemId,
-            outcome: "skipped_unlinked_user",
-            effectiveSeerrUserId: null,
-            executionSeerrUserId: null
-          });
-          this.db.addSyncRunItem(runId, "seerr.request.skipped", "success", {
-            userId: friend.id,
-            displayName: friend.displayName,
-            plexItemId: item.plexItemId,
-            title: item.title,
-            reason: "unlinked_user"
-          }, friend.id);
-        }
-        this.logger.warn("Seerr requests skipped — user has no Seerr mapping", {
-          userId: friend.id,
-          displayName: friend.displayName,
-          itemCount: missingItems.length
-        });
-      }
-      return;
-    }
+    if (!link?.effectiveSeerrUserId && !canResolveMapping) return;
 
-    const requesterSeerrUserId = link.effectiveSeerrUserId;
-    const executionSeerrUserId = seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
+    let requesterSeerrUserId = link?.effectiveSeerrUserId ?? null;
+    let manualMapping = link?.manualSeerrUserId ?? null;
+    let executionSeerrUserId = requesterSeerrUserId && seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
       ? seerrSettings.serviceAccountSeerrUserId
       : requesterSeerrUserId;
+    let mappingError: SeerrMappingFailure | null = null;
+    let mappingAttempted = false;
 
-    const seerr = new SeerrIntegration(
-      { baseUrl: seerrSettings.baseUrl, apiKey: seerrSettings.apiKey },
-      this.logger
-    );
+    const adoptNewRequester = () => {
+      assertManualMappingCurrent();
+      if (requesterSeerrUserId) return;
+      const currentLink = this.db.getSeerrUserLink(friend.id);
+      if (!currentLink?.effectiveSeerrUserId) return;
+      mappingError = null;
+      requesterSeerrUserId = currentLink.effectiveSeerrUserId;
+      manualMapping = currentLink.manualSeerrUserId;
+      executionSeerrUserId = seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
+        ? seerrSettings.serviceAccountSeerrUserId
+        : requesterSeerrUserId;
+    };
+
+    const statusOwnerCurrent = () => {
+      const currentLink = this.db.getSeerrUserLink(friend.id);
+      const currentUser = this.db.getUser(friend.id);
+      const currentAutoRequest = currentLink?.autoRequestEnabledOverride ?? this.db.getSeerrSettings().autoRequestEnabled;
+      return (currentLink?.effectiveSeerrUserId ?? null) === requesterSeerrUserId &&
+        (currentLink?.manualSeerrUserId ?? null) === manualMapping &&
+        currentUser?.username === friend.username &&
+        (currentUser.enabled || this.db.getAppSettings().trackAllUsers) &&
+        (options.manualRequest || currentAutoRequest);
+    };
+
+    const recordExisting = (item: WatchlistItem, tmdbId: number, evaluation: NonNullable<ReturnType<SeerrIntegration["evaluateMediaInfo"]>>, mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>>) => {
+      if (!statusOwnerCurrent()) return;
+      const currentAutoRequest = this.db.getSeerrUserLink(friend.id)?.autoRequestEnabledOverride ?? this.db.getSeerrSettings().autoRequestEnabled;
+      const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+      const confirmedRequest = evaluation.seerrRequestId && evaluation.seerrRequestId !== previousState?.seerrRequestId ? null :
+        this.confirmedSeerrRequest(previousState, requesterSeerrUserId, tmdbId, mediaInfo?.requests);
+      const seerrRequestId = confirmedRequest?.seerrRequestId ?? evaluation.seerrRequestId;
+      const attributed = seerrRequestId != null;
+      const cacheObservation = attributed || currentAutoRequest;
+      let stateChanged = false;
+      if (cacheObservation) {
+        const savedState = this.db.upsertSeerrRequestState({
+          userId: friend.id,
+          plexItemId: item.plexItemId,
+          seerrRequestId,
+          seerrMediaId: evaluation.seerrMediaId,
+          tmdbId,
+          outcome: confirmedRequest?.outcome === "created" && evaluation.outcome !== "already_available"
+            ? "created" : evaluation.outcome,
+          effectiveSeerrUserId: attributed ? confirmedRequest?.effectiveSeerrUserId ?? requesterSeerrUserId : null,
+          executionSeerrUserId: attributed ? confirmedRequest?.executionSeerrUserId ?? executionSeerrUserId : null
+        });
+        stateChanged = this.seerrRequestStateChanged(previousState, savedState);
+      } else {
+        this.db.deleteSeerrRequestState(friend.id, item.plexItemId);
+      }
+      this.db.addSyncRunItem(runId, "seerr.request.existing", "success", {
+        userId: friend.id,
+        displayName: friend.displayName,
+        plexItemId: item.plexItemId,
+        title: item.title,
+        type: item.type,
+        tmdbId,
+        outcome: evaluation.outcome,
+        seerrRequestId,
+        seerrMediaId: evaluation.seerrMediaId,
+        stateChanged
+      }, friend.id);
+    };
+
+    const recordMediaLookupFailure = (item: WatchlistItem, tmdbId: number, error: string) => {
+      this.logger.error("Seerr media status lookup failed", {
+        userId: friend.id,
+        displayName: friend.displayName,
+        plexItemId: item.plexItemId,
+        title: item.title,
+        type: item.type,
+        tmdbId,
+        error
+      });
+      const previous = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+      const confirmed = previous?.tmdbId === tmdbId && previous.seerrRequestId != null &&
+        previous.effectiveSeerrUserId != null &&
+        ["created", "already_requested", "already_available"].includes(previous.outcome ?? "");
+      if (!confirmed) {
+        this.db.upsertSeerrRequestState({
+          userId: friend.id,
+          plexItemId: item.plexItemId,
+          tmdbId,
+          outcome: "failed",
+          lastError: error,
+          effectiveSeerrUserId: requesterSeerrUserId,
+          executionSeerrUserId
+        });
+      }
+      this.db.addSyncRunItem(runId, "seerr.request.failed", "error", {
+        userId: friend.id,
+        displayName: friend.displayName,
+        plexItemId: item.plexItemId,
+        title: item.title,
+        type: item.type,
+        tmdbId,
+        outcome: "failed",
+        error
+      }, friend.id);
+    };
 
     for (const item of missingItems) {
+      if (!connectionIsCurrent()) return;
+      adoptNewRequester();
+      if (!this.getCurrentSeerrItem(friend.id, item)) continue;
       const tmdbId = extractTmdbId(item.guids ?? []);
 
       if (!tmdbId) {
-        if (autoRequest) {
+        if (!this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest)) continue;
+        const previous = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+        if (previous && ["created", "already_requested", "already_available", "added_directly"].includes(previous.outcome ?? "")) continue;
+        if (autoRequest && statusOwnerCurrent()) {
           this.db.upsertSeerrRequestState({
             userId: friend.id,
             plexItemId: item.plexItemId,
@@ -3575,112 +3942,188 @@ export class HubarrServices {
 
       // Always fetch live Seerr state for linked users with missing items —
       // this keeps the cached state fresh regardless of whether auto-request is on.
+      const beforeStatus = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+      const earlierObservations = this.db.listSeerrRequestStatesForItem(item.plexItemId, true);
+      const statusStateUnchanged = () => {
+        const current = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+        if (!current || !beforeStatus) {
+          return current === beforeStatus || (!current && beforeStatus?.outcome === "skipped_unlinked_user" && Boolean(requesterSeerrUserId));
+        }
+        return current.id === beforeStatus.id && current.updatedAt === beforeStatus.updatedAt &&
+          !this.seerrRequestStateChanged(beforeStatus, current);
+      };
       let mediaInfo: Awaited<ReturnType<SeerrIntegration["getMovieStatus"]>>;
       try {
         mediaInfo = item.type === "movie"
-          ? await seerr.getMovieStatus(tmdbId)
-          : await seerr.getTvStatus(tmdbId);
+          ? await seerr.getMovieStatus(tmdbId, true)
+          : await seerr.getTvStatus(tmdbId, true);
       } catch (err) {
-        const error = err instanceof Error ? err.message : String(err);
-        this.logger.error("Seerr media status lookup failed", {
-          userId: friend.id,
-          displayName: friend.displayName,
-          plexItemId: item.plexItemId,
-          title: item.title,
-          type: item.type,
-          tmdbId,
-          error
-        });
-        this.db.upsertSeerrRequestState({
-          userId: friend.id,
-          plexItemId: item.plexItemId,
-          tmdbId,
-          outcome: "failed",
-          lastError: error,
-          effectiveSeerrUserId: requesterSeerrUserId,
-          executionSeerrUserId
-        });
-        this.db.addSyncRunItem(runId, "seerr.request.failed", "error", {
-          userId: friend.id,
-          displayName: friend.displayName,
-          plexItemId: item.plexItemId,
-          title: item.title,
-          type: item.type,
-          tmdbId,
-          outcome: "failed",
-          error
-        }, friend.id);
+        adoptNewRequester();
+        if (!connectionIsCurrent() || !statusOwnerCurrent()) return;
+        if (!this.getCurrentSeerrItem(friend.id, item) || !statusStateUnchanged()) continue;
+        recordMediaLookupFailure(item, tmdbId, err instanceof Error ? err.message : String(err));
         continue;
       }
 
-      const evaluation = seerr.evaluateMediaInfo(mediaInfo, requesterSeerrUserId);
+      adoptNewRequester();
+      if (!connectionIsCurrent() || !statusOwnerCurrent()) return;
+      if (!this.getCurrentSeerrItem(friend.id, item) || !statusStateUnchanged()) continue;
+      const evaluation = seerr.evaluateMediaInfo(mediaInfo, requesterSeerrUserId ?? 0);
 
       if (evaluation) {
-        // Item is already known to Seerr — update cached state and move on
-        const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
-        const savedState = this.db.upsertSeerrRequestState({
-          userId: friend.id,
-          plexItemId: item.plexItemId,
-          seerrRequestId: evaluation.seerrRequestId,
-          seerrMediaId: evaluation.seerrMediaId,
-          tmdbId,
-          outcome: evaluation.outcome,
-          effectiveSeerrUserId: requesterSeerrUserId,
-          executionSeerrUserId
-        });
-        const stateChanged = this.seerrRequestStateChanged(previousState, savedState);
-        this.db.addSyncRunItem(runId, "seerr.request.existing", "success", {
-          userId: friend.id,
-          displayName: friend.displayName,
-          plexItemId: item.plexItemId,
-          title: item.title,
-          type: item.type,
-          tmdbId,
-          outcome: evaluation.outcome,
-          seerrRequestId: evaluation.seerrRequestId,
-          seerrMediaId: evaluation.seerrMediaId,
-          stateChanged
-        }, friend.id);
+        this.reconcileSeerrRequestObservations(earlierObservations, mediaInfo?.requests);
+        recordExisting(item, tmdbId, evaluation, mediaInfo);
         continue;
       }
 
-      // Item is requestable in Seerr — clear any stale cached state
+      this.db.clearStaleTerminalObservations(earlierObservations);
       this.db.deleteSeerrRequestState(friend.id, item.plexItemId);
 
-      if (!autoRequest) continue;
+      if (!requestEnabled) continue;
 
-      // Auto-request is enabled — create the request
+      if (!this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest)) continue;
+      if (!requesterSeerrUserId) {
+        if (!connectionIsCurrent()) return;
+        if (!mappingAttempted) {
+          mappingAttempted = true;
+          try {
+            const resolution = await this.resolveSeerrMappingForRequest(friend, item, runId, seerr, plexRevision, options.manualRequest);
+            if (resolution) {
+              assertManualMappingCurrent();
+              if (!connectionIsCurrent()) return;
+              if (statusOwnerCurrent() && this.getCurrentSeerrItem(friend.id, item) &&
+                  !this.db.getSeerrRequestState(friend.id, item.plexItemId)) {
+                if ("existing" in resolution) recordExisting(item, tmdbId, resolution.existing, resolution.mediaInfo);
+                else recordMediaLookupFailure(item, tmdbId, resolution.mediaError);
+              }
+              mappingAttempted = false;
+              continue;
+            }
+          } catch (err) {
+            assertManualMappingCurrent();
+            const action = err instanceof SeerrUserImportError ? "import" : "mapping";
+            mappingError = {
+              message: `Seerr user ${action} failed: ${err instanceof Error ? err.message : String(err)}`,
+              reason: action === "import" ? "user_import_failed" : "user_mapping_failed"
+            };
+            this.logger.warn(`Seerr user ${action} failed`, { userId: friend.id, error: mappingError.message });
+          }
+        }
+        if (!this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest)) {
+          if (!mappingError && !this.db.getSeerrUserLink(friend.id)?.effectiveSeerrUserId) mappingAttempted = false;
+          continue;
+        }
+        if (!connectionIsCurrent()) return;
+        const currentLink = this.db.getSeerrUserLink(friend.id);
+        if ((!options.manualRequest && !(currentLink?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled)) ||
+            (currentLink?.manualSeerrUserId != null && !currentLink.effectiveSeerrUserId)) return;
+
+        adoptNewRequester();
+        if (this.db.getSeerrRequestState(friend.id, item.plexItemId)) {
+          mappingAttempted = false;
+          continue;
+        }
+        if (!currentLink?.effectiveSeerrUserId && !statusOwnerCurrent()) return;
+
+        if (options.manualRequest && !currentLink?.effectiveSeerrUserId && !mappingError) {
+          mappingError = {
+            message: "No matching Seerr user found. Check the user's account or retry after they are added to Seerr.",
+            reason: "user_mapping_failed"
+          };
+        }
+
+        if (mappingError) {
+          this.db.upsertSeerrRequestState({
+            userId: friend.id,
+            plexItemId: item.plexItemId,
+            tmdbId,
+            outcome: "failed",
+            lastError: mappingError.message
+          });
+          this.db.addSyncRunItem(runId, "seerr.request.failed", "error", {
+            userId: friend.id,
+            displayName: friend.displayName,
+            plexItemId: item.plexItemId,
+            title: item.title,
+            type: item.type,
+            tmdbId,
+            reason: mappingError.reason,
+            error: mappingError.message
+          }, friend.id);
+          continue;
+        }
+
+        if (!requesterSeerrUserId) {
+          this.db.upsertSeerrRequestState({
+            userId: friend.id, plexItemId: item.plexItemId, tmdbId, outcome: "skipped_unlinked_user"
+          });
+          this.db.addSyncRunItem(runId, "seerr.request.skipped", "success", {
+            userId: friend.id, displayName: friend.displayName, plexItemId: item.plexItemId,
+            title: item.title, reason: "unlinked_user"
+          }, friend.id);
+          continue;
+        }
+      }
+
+      const canSubmitForUser = () => {
+        const currentLink = this.db.getSeerrUserLink(friend.id);
+        const currentUser = this.db.getUser(friend.id);
+        return connectionIsCurrent() && currentLink?.effectiveSeerrUserId === requesterSeerrUserId &&
+          currentLink.manualSeerrUserId === manualMapping &&
+          (options.manualRequest || currentLink.autoRequestEnabled) && currentUser?.username === friend.username &&
+          (currentUser.enabled || this.db.getAppSettings().trackAllUsers);
+      };
+      const canSubmit = () => canSubmitForUser() && this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest);
+
+      if (!canSubmitForUser()) return;
+      if (!this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest)) continue;
       try {
-        const response = await seerr.createRequest(tmdbId, item.type, requesterSeerrUserId, executionSeerrUserId);
-
-        this.logger.info("Seerr request created", {
-          tmdbId, mediaType: item.type,
-          seerrRequestId: response.id,
-          requesterSeerrUserId, executionSeerrUserId
-        });
-
-        this.db.upsertSeerrRequestState({
-          userId: friend.id,
-          plexItemId: item.plexItemId,
-          seerrRequestId: response.id,
-          seerrMediaId: response.media?.id ?? null,
+        const response = await seerr.checkAndRequest(
           tmdbId,
-          outcome: "created",
-          effectiveSeerrUserId: requesterSeerrUserId,
-          executionSeerrUserId
-        });
-        this.db.addSyncRunItem(runId, "seerr.request.created", "success", {
+          item.type,
+          requesterSeerrUserId,
+          executionSeerrUserId ?? requesterSeerrUserId,
+          () => {
+            if (!canSubmit()) throw new Error("Seerr request eligibility changed before submission.");
+          },
+          seerrSettings.mappingRefreshId
+        );
+        // Keep accepted outcomes.
+        if (!this.isSameRequestConnection(seerrSettings, plexRevision)) return;
+        if (response.outcome === "failed") throw new Error(response.error ?? "Seerr request failed.");
+
+        let stateChanged = false;
+        const attributed = response.seerrRequestId != null;
+        const cacheObservation = attributed || (canSubmitForUser() && this.db.getSeerrUserLink(friend.id)?.autoRequestEnabled);
+        if (cacheObservation && this.getCurrentSeerrItem(friend.id, item)) {
+          const previousState = this.db.getSeerrRequestState(friend.id, item.plexItemId);
+          const savedState = this.db.upsertSeerrRequestState({
+            userId: friend.id,
+            plexItemId: item.plexItemId,
+            seerrRequestId: response.seerrRequestId,
+            seerrMediaId: response.seerrMediaId,
+            tmdbId,
+            outcome: response.outcome,
+            effectiveSeerrUserId: attributed ? requesterSeerrUserId : null,
+            executionSeerrUserId: attributed ? executionSeerrUserId : null
+          });
+          stateChanged = this.seerrRequestStateChanged(previousState, savedState);
+        }
+        this.db.addSyncRunItem(runId, response.outcome === "created" ? "seerr.request.created" : "seerr.request.existing", "success", {
           userId: friend.id,
           displayName: friend.displayName,
           plexItemId: item.plexItemId,
           title: item.title,
           type: item.type,
           tmdbId,
-          outcome: "created",
-          seerrRequestId: response.id,
-          seerrMediaId: response.media?.id ?? null
+          outcome: response.outcome,
+          seerrRequestId: response.seerrRequestId,
+          seerrMediaId: response.seerrMediaId,
+          stateChanged
         }, friend.id);
       } catch (err) {
+        if (!canSubmitForUser()) return;
+        if (!this.isCurrentMissingSeerrItem(friend.id, item, options.manualRequest)) continue;
         const error = err instanceof Error ? err.message : String(err);
         this.logger.error("Seerr request creation failed", { tmdbId, mediaType: item.type, error });
         this.db.upsertSeerrRequestState({
@@ -3715,24 +4158,23 @@ export class HubarrServices {
     seerrRequestId: number | null;
     error?: string;
   }> {
-    const seerrSettings = this.getConfiguredSeerrSettings();
+    const revision = this.db.getSeerrSettingsRevision();
+    const plexRevision = this.db.getPlexSettingsRevision();
+    let seerrSettings = this.getConfiguredSeerrSettings();
     if (!seerrSettings) {
       throw new Error("Seerr integration is not configured.");
     }
 
-    const link = this.db.getSeerrUserLink(userId);
-    if (!link?.effectiveSeerrUserId) {
-      throw new Error("This user has no Seerr mapping. Set one in the Users page first.");
-    }
-
-    const items = this.db.getWatchlistItems(userId);
-    const item = items.find((i) => i.plexItemId === plexItemId);
+    const item = this.db.getWatchlistItem(userId, plexItemId);
     if (!item) {
       throw new Error("Watchlist item not found for this user.");
     }
 
-    if (item.matchedRatingKey) {
+    if (item.matchedRatingKey || this.db.hasAvailableWatchlistAlias(userId, item)) {
       throw new Error("This item is already available in Plex. No request submitted.");
+    }
+    if (this.db.hasConflictingWatchlistIdentity(item)) {
+      throw new Error("Plex metadata differs between watchlist users. Refresh watchlists before requesting this title.");
     }
 
     const tmdbId = extractTmdbId(item.guids ?? []);
@@ -3740,42 +4182,140 @@ export class HubarrServices {
       throw new Error("Cannot determine TMDB ID from this item's Plex metadata. No request submitted.");
     }
 
+    if (seerrSettings.mappingRefreshRequired) {
+      const selection = this.db.getSeerrUserLink(userId)?.manualSeerrUserId ?? null;
+      await this.enqueueSeerrRequestSync({ mode: "mappings", triggeredBy: "manual", settingsRevision: revision, plexRevision });
+      if (revision !== this.db.getSeerrSettingsRevision() || plexRevision !== this.db.getPlexSettingsRevision()) {
+        throw new Error("Integration connection changed during the queued manual request. Retry using the current connection.");
+      }
+      if ((this.db.getSeerrUserLink(userId)?.manualSeerrUserId ?? null) !== selection) throw new Error("Seerr mapping changed. Retry the request.");
+      seerrSettings = this.getConfiguredSeerrSettings();
+      if (!seerrSettings || seerrSettings.mappingRefreshRequired) {
+        throw new Error("Seerr user mappings are being refreshed. Retry after the Seerr request sync finishes.");
+      }
+      if (!this.isCurrentMissingSeerrItem(userId, item, true)) {
+        throw new Error("Watchlist media identity changed or the item is no longer missing. Retry using the current item.");
+      }
+    }
+    let link = this.db.getSeerrUserLink(userId);
+    if (link?.effectiveSeerrUserId && link.manualSeerrUserId == null) {
+      const users = await this.buildSeerrIntegration(seerrSettings.baseUrl, seerrSettings.apiKey).getUsers();
+      if (revision !== this.db.getSeerrSettingsRevision() || !this.isSameRequestConnection(seerrSettings, plexRevision)) {
+        throw new Error("Seerr connection changed during mapping verification.");
+      }
+      const currentLink = this.db.getSeerrUserLink(userId);
+      this.reconcileCachedSeerrMatches(users);
+      if (currentLink?.manualSeerrUserId !== link.manualSeerrUserId || currentLink?.effectiveSeerrUserId !== link.effectiveSeerrUserId) {
+        throw new Error("Seerr mapping changed during verification. Retry the request.");
+      }
+      link = this.db.getSeerrUserLink(userId);
+    }
+    const canResolveMapping = link?.manualSeerrUserId == null;
+    if (link?.mappingStatus === "manual_pending") {
+      throw new Error("The Seerr connection changed. Confirm this user's mapping in the Users page first.");
+    }
+    if (!link?.effectiveSeerrUserId && !canResolveMapping) {
+      throw new Error("This user has no Seerr mapping. Set one in the Users page first.");
+    }
+
+    if (!link?.effectiveSeerrUserId) {
+      if (seerrSettings.autoImportPlexUsers && (link?.autoRequestEnabledOverride ?? seerrSettings.autoRequestEnabled) &&
+          this.db.hasAvailableWatchlistAlias(userId, item, false)) {
+        throw new Error("This item is already available in Plex. No request submitted.");
+      }
+      const runId = await this.enqueueSeerrRequestSync({
+        mode: "item", userId, plexItemId, mediaType: item.type, tmdbId, triggeredBy: "manual",
+        settingsRevision: revision, plexRevision, manualSeerrUserId: link?.manualSeerrUserId ?? null
+      });
+      if (!this.isSameRequestConnection(seerrSettings, plexRevision)) {
+        throw new Error("Integration connection changed during the queued manual request. Check Seerr before retrying.");
+      }
+      const attempt = this.db.getSyncRunWithItems(runId)?.items.find((entry) =>
+        entry.userId === userId && ["seerr.request.created", "seerr.request.existing", "seerr.request.failed"].includes(entry.action)
+      );
+      if (!attempt) {
+        throw new Error("No Seerr request was attempted. Check the user’s automatic request settings and sync history.");
+      }
+      const details = attempt.details as { outcome?: string; seerrRequestId?: number | null; error?: string };
+      return {
+        outcome: attempt.status === "error" ? "failed" : details.outcome ?? "failed",
+        seerrRequestId: details.seerrRequestId ?? null,
+        error: details.error
+      };
+    }
+
     const requesterSeerrUserId = link.effectiveSeerrUserId;
     const executionSeerrUserId = seerrSettings.useServiceAccount && seerrSettings.serviceAccountSeerrUserId
       ? seerrSettings.serviceAccountSeerrUserId
       : requesterSeerrUserId;
 
+    const beforeRequest = this.db.getSeerrRequestState(userId, plexItemId);
+    const earlierObservations = this.db.listSeerrRequestStatesForItem(plexItemId, true);
     const seerr = this.buildSeerrIntegration(seerrSettings.baseUrl, seerrSettings.apiKey);
     const result = await seerr.checkAndRequest(
       tmdbId,
       item.type,
       requesterSeerrUserId,
-      executionSeerrUserId
+      executionSeerrUserId,
+      () => {
+        const currentLink = this.db.getSeerrUserLink(userId);
+        if (this.db.getSeerrSettingsRevision() !== revision || this.db.getSeerrSettings().mappingRefreshRequired ||
+            this.db.getPlexSettingsRevision() !== plexRevision || currentLink?.effectiveSeerrUserId !== requesterSeerrUserId ||
+            currentLink.manualSeerrUserId !== link.manualSeerrUserId) {
+          throw new Error("Seerr user mapping or connection changed during the request. Retry after user matching finishes.");
+        }
+        if (!this.isCurrentMissingSeerrItem(userId, item, true)) {
+          throw new Error("This title is no longer missing from the user’s watchlist. No request submitted.");
+        }
+      },
+      seerrSettings.mappingRefreshId
     );
 
-    this.db.upsertSeerrRequestState({
-      userId,
-      plexItemId,
-      seerrRequestId: result.seerrRequestId,
-      seerrMediaId: result.seerrMediaId,
-      tmdbId,
-      outcome: result.outcome,
-      lastError: result.error ?? null,
-      effectiveSeerrUserId: requesterSeerrUserId,
-      executionSeerrUserId
-    });
+    if (!this.isSameRequestConnection(seerrSettings, plexRevision)) {
+      throw new Error("Integration connection changed during the request. Check Seerr before retrying.");
+    }
+    if (this.getCurrentSeerrItem(userId, item)) {
+      this.reconcileSeerrRequestObservations(earlierObservations, result.observedRequests);
+    }
+    const currentState = this.db.getSeerrRequestState(userId, plexItemId);
+    const confirmedRequest = result.outcome === "created" || result.outcome === "failed" ||
+      (result.seerrRequestId && result.seerrRequestId !== currentState?.seerrRequestId) ? null :
+      this.confirmedSeerrRequest(currentState, requesterSeerrUserId, tmdbId, result.observedRequests);
+    const seerrRequestId = confirmedRequest?.seerrRequestId ?? result.seerrRequestId;
+    const attributed = seerrRequestId != null;
+    const cacheObservation = attributed || result.outcome === "failed" || Boolean(this.db.getSeerrUserLink(userId)?.autoRequestEnabled);
+    const currentLink = this.db.getSeerrUserLink(userId);
+    const failureCurrent = currentLink?.effectiveSeerrUserId === requesterSeerrUserId &&
+      currentLink.manualSeerrUserId === link.manualSeerrUserId &&
+      (currentState ? beforeRequest?.updatedAt === currentState.updatedAt && !this.seerrRequestStateChanged(beforeRequest, currentState) : !beforeRequest);
+    if (cacheObservation && (result.outcome !== "failed" || failureCurrent) && this.getCurrentSeerrItem(userId, item)) {
+      this.db.upsertSeerrRequestState({
+        userId,
+        plexItemId,
+        seerrRequestId,
+        seerrMediaId: result.seerrMediaId,
+        tmdbId,
+        outcome: confirmedRequest?.outcome === "created" && result.outcome !== "already_available" ? "created" : result.outcome,
+        lastError: result.error ?? null,
+        effectiveSeerrUserId: attributed || result.outcome === "failed" ? confirmedRequest?.effectiveSeerrUserId ?? requesterSeerrUserId : null,
+        executionSeerrUserId: attributed || result.outcome === "failed" ? confirmedRequest?.executionSeerrUserId ?? executionSeerrUserId : null
+      });
+    } else if (!cacheObservation && beforeRequest && this.getCurrentSeerrItem(userId, item)) {
+      this.db.clearSeerrFailureIfUnchanged(beforeRequest);
+      this.db.clearStaleTerminalObservations([beforeRequest]);
+    }
 
     this.logger.info("Manual Seerr request processed", {
       userId,
       plexItemId,
       title: item.title,
       outcome: result.outcome,
-      seerrRequestId: result.seerrRequestId
+      seerrRequestId
     });
 
     return {
       outcome: result.outcome,
-      seerrRequestId: result.seerrRequestId,
+      seerrRequestId,
       error: result.error
     };
   }

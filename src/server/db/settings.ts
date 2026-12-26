@@ -308,15 +308,23 @@ export interface SeerrStoredSettings {
   /** Admin API key — never sent to the client. */
   apiKey: string;
   autoRequestEnabled: boolean;
+  autoImportPlexUsers: boolean;
+  mappingRefreshRequired?: boolean;
+  mappingPolicyVersion?: number;
+  mappingRefreshId?: string;
   useServiceAccount: boolean;
   serviceAccountSeerrUserId: number | null;
 }
+
+const SEERR_MAPPING_POLICY_VERSION = 3;
 
 const defaultSeerrSettings: SeerrStoredSettings = {
   enabled: false,
   baseUrl: "",
   apiKey: "",
   autoRequestEnabled: false,
+  autoImportPlexUsers: false,
+  mappingRefreshRequired: true,
   useServiceAccount: false,
   serviceAccountSeerrUserId: null
 };
@@ -324,12 +332,23 @@ const defaultSeerrSettings: SeerrStoredSettings = {
 export type SeerrConfiguration = Omit<SeerrStoredSettings, "apiKey">;
 
 function readStoredSeerrSettings(db: Database.Database): SeerrStoredSettings {
-  return { ...defaultSeerrSettings, ...getSetting<SeerrStoredSettings>(db, "seerr") };
+  const settings = { ...defaultSeerrSettings, ...getSetting<SeerrStoredSettings>(db, "seerr") };
+  if (settings.mappingPolicyVersion !== SEERR_MAPPING_POLICY_VERSION) settings.mappingRefreshRequired = true;
+  return settings;
 }
 
 export function getSeerrSettings(db: Database.Database): SeerrConfiguration {
-  const { enabled, baseUrl, autoRequestEnabled, useServiceAccount, serviceAccountSeerrUserId } = readStoredSeerrSettings(db);
-  return { enabled, baseUrl, autoRequestEnabled, useServiceAccount, serviceAccountSeerrUserId };
+  const { enabled, baseUrl, autoRequestEnabled, autoImportPlexUsers, mappingRefreshRequired, mappingRefreshId, useServiceAccount, serviceAccountSeerrUserId } = readStoredSeerrSettings(db);
+  return { enabled, baseUrl, autoRequestEnabled, autoImportPlexUsers, mappingRefreshRequired, mappingRefreshId, useServiceAccount, serviceAccountSeerrUserId };
+}
+
+export function getSeerrSettingsRevision(db: Database.Database): string | null {
+  const stored = getSetting<SeerrStoredSettings>(db, "seerr");
+  if (!stored) return null;
+  // Internal reconciliation and default persistence preserve the revision.
+  return JSON.stringify(Object.entries({ ...defaultSeerrSettings, ...stored })
+    .filter(([key]) => key !== "mappingRefreshRequired" && key !== "mappingPolicyVersion")
+    .sort(([left], [right]) => left.localeCompare(right)));
 }
 
 export function getSeerrApiKey(db: Database.Database): string {
@@ -346,11 +365,15 @@ export function credentialConfigured(read: () => string): boolean {
 }
 
 export function saveSeerrSettings(db: Database.Database, settings: SeerrStoredSettings): void {
-  setSetting(db, "seerr", { ...settings, apiKey: encryptCredential(db, "seerr.apiKey", "global", settings.apiKey) });
+  setSetting(db, "seerr", { ...settings, mappingPolicyVersion: SEERR_MAPPING_POLICY_VERSION, apiKey: encryptCredential(db, "seerr.apiKey", "global", settings.apiKey) });
 }
 
 export function updateSeerrSettings(db: Database.Database, patch: Partial<SeerrStoredSettings>): void {
   const next = { ...readStoredSeerrSettings(db), ...patch };
+  if (patch.mappingRefreshRequired === false) next.mappingPolicyVersion = SEERR_MAPPING_POLICY_VERSION;
+  if (patch.mappingRefreshRequired) {
+    next.mappingRefreshId = crypto.randomUUID();
+  }
   if (patch.apiKey !== undefined) {
     saveSeerrSettings(db, next);
   } else {
