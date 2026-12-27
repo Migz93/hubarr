@@ -1,7 +1,8 @@
 import type Database from "better-sqlite3";
 import type { DashboardResponse, RecentlyAddedItem, SyncRun, SyncRunActivity } from "../../shared/types.js";
 import type { Logger } from "../logger.js";
-import { buildGuidMergePlan, mergeRawPayloadGuids } from "./guid-dedupe.js";
+import { extractTmdbIds } from "../integrations/seerr.js";
+import { buildGuidMergePlan, mergeRawPayloadGuids, preferredWatchlistRequestAlias, watchlistRequestAlias, type WatchlistRequestAlias } from "./guid-dedupe.js";
 import { listSeerrRequestedPlexItemIds } from "./seerr.js";
 import { calculateHistoryRetentionEvents, getAppSettings } from "./settings.js";
 
@@ -228,12 +229,19 @@ export function buildDashboard(db: Database.Database): DashboardResponse {
   // Plex has cached it under different ID formats for different users.
   const itemGuids = new Map<string, Set<string>>();
   const itemTypes = new Map<string, "movie" | "show">();
+  const requestAliases = new Map<string, WatchlistRequestAlias>();
+  const aliasKey = (userId: number, plexItemId: string) => JSON.stringify([userId, plexItemId]);
   for (const row of recentRows) {
+    const requestAlias = watchlistRequestAlias(row);
+    requestAliases.set(aliasKey(row.userId, row.plexItemId), requestAlias);
     itemTypes.set(row.plexItemId, row.type as "movie" | "show");
     mergeRawPayloadGuids(itemGuids, row.plexItemId, row.rawPayload);
 
     const userEntry = {
       userId: row.userId,
+      plexItemId: row.plexItemId,
+      tmdbId: requestAlias.tmdbId,
+      mediaType: requestAlias.mediaType,
       displayName: row.userDisplayName,
       avatarUrl: row.userAvatarUrl,
       addedAt: row.addedAt
@@ -261,6 +269,9 @@ export function buildDashboard(db: Database.Database): DashboardResponse {
     }
   }
 
+  for (const [id, item] of grouped) {
+    if (extractTmdbIds(Array.from(itemGuids.get(id) ?? [])).length > 1) item.plexAvailable = false;
+  }
   const mergeInto = buildGuidMergePlan(itemGuids, itemTypes);
 
   for (const [sourceId, targetId] of mergeInto) {
@@ -269,14 +280,26 @@ export function buildDashboard(db: Database.Database): DashboardResponse {
     if (!source || !target) continue;
 
     for (const user of source.users) {
-      if (!target.users.some((existingUser) => existingUser.userId === user.userId)) {
+      const existingUser = target.users.find((entry) => entry.userId === user.userId);
+      if (!existingUser) {
         target.users.push(user);
+        continue;
       }
+      const preferred = preferredWatchlistRequestAlias(
+        requestAliases.get(aliasKey(existingUser.userId, existingUser.plexItemId)),
+        requestAliases.get(aliasKey(user.userId, user.plexItemId))!
+      );
+      existingUser.plexItemId = preferred.plexItemId;
+      existingUser.tmdbId = preferred.tmdbId;
+      existingUser.mediaType = preferred.mediaType;
+      if (user.addedAt > existingUser.addedAt) existingUser.addedAt = user.addedAt;
     }
 
     if (source.addedAt > target.addedAt) target.addedAt = source.addedAt;
     target.plexAvailable = target.plexAvailable || source.plexAvailable;
-    target.seerrRequested = target.seerrRequested || source.seerrRequested;
+    const known = target.users.filter((user) => user.tmdbId != null);
+    target.seerrRequested = known.length ? known.some((user) => seerrRequestedItemIds.has(user.plexItemId.trim().toLowerCase()))
+      : target.seerrRequested || source.seerrRequested;
     grouped.delete(sourceId);
   }
 

@@ -1,10 +1,11 @@
+import { closeOutboundConnections, registerShutdown } from "./shutdown.js";
 import { createApp } from "./app.js";
 import { loadRuntimeConfig } from "./config.js";
 import { JobScheduler } from "./job-scheduler.js";
 
 const config = loadRuntimeConfig();
 const scheduler = new JobScheduler();
-const { app, db, logger, services } = createApp(config, scheduler);
+const { app, db, logger, services, work, stopAcceptingWork } = createApp(config, scheduler);
 
 scheduler.setLogger(logger);
 scheduler.setPersistence({
@@ -12,7 +13,7 @@ scheduler.setPersistence({
   save: (id, state) => db.saveJobRunState(id, state)
 });
 
-app.listen(config.port, () => {
+const server = app.listen(config.port, () => {
   logger.info(`Hubarr listening on http://0.0.0.0:${config.port}`);
 });
 
@@ -115,11 +116,11 @@ const setupReady = isSetupReady();
 // Activity cache — run on startup (full fetch on first run, incremental thereafter).
 // Skipped until onboarding is finished and the live configuration is usable.
 if (setupReady) {
-  services.syncActivityCache().catch((error) => {
+  void work.track(services.syncActivityCache().catch((error) => {
     logger.warn("Activity cache sync failed at startup", {
       error: error instanceof Error ? error.message : String(error)
     });
-  });
+  }));
 } else {
   logger.info("Skipping startup activity cache sync — setup is not complete");
 }
@@ -142,11 +143,11 @@ scheduler.registerRecurringJob({
 });
 
 if (setupReady && appSettings.rssEnabled) {
-  services.initRss().catch((error) => {
+  void work.track(services.initRss().catch((error) => {
     logger.warn("RSS initialization failed at startup", {
       error: error instanceof Error ? error.message : String(error)
     });
-  });
+  }));
 }
 
 scheduler.registerRecurringJob({
@@ -166,7 +167,7 @@ scheduler.registerRecurringJob({
 
 // Startup sync sequence (if enabled and the instance is fully ready)
 if (setupReady && appSettings.fullSyncOnStartup) {
-  void (async () => {
+  void work.track((async () => {
     logger.info("Startup sync sequence started", {
       steps: ["plex-full-library-scan", "full-sync", "collection-publish"]
     });
@@ -187,6 +188,7 @@ if (setupReady && appSettings.fullSyncOnStartup) {
     ] as const;
 
     for (const step of startupSteps) {
+      if (scheduler.isStopping) return;
       try {
         const result = await scheduler.runNowAndWait(step.id);
         if (result === null) {
@@ -202,7 +204,25 @@ if (setupReady && appSettings.fullSyncOnStartup) {
     }
 
     logger.info("Startup sync sequence finished");
-  })();
+  })().catch((error) => {
+    logger.error("Startup sync sequence failed", {
+      error: error instanceof Error ? error.message : String(error)
+    });
+  }));
 } else if (!setupReady && appSettings.fullSyncOnStartup) {
   logger.info("Skipping startup sync sequence — setup is not complete");
 }
+
+registerShutdown({
+  server,
+  stop: async () => {
+    stopAcceptingWork();
+    await scheduler.stop();
+  },
+  close: async () => {
+    await work.drain();
+    await closeOutboundConnections();
+    db.close();
+    await logger.close();
+  }
+});

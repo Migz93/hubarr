@@ -84,6 +84,7 @@ docker run -d \
   --network bridge \
   -p 9301:9301 \
   -v /opt/hubarr:/config \
+  --stop-timeout 60 \
   --restart unless-stopped \
   ghcr.io/migz93/hubarr:latest
 ```
@@ -99,6 +100,7 @@ services:
     container_name: hubarr
     network_mode: bridge
     restart: unless-stopped
+    stop_grace_period: 60s
     ports:
       - "9301:9301"
     volumes:

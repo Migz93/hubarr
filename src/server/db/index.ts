@@ -40,6 +40,8 @@ import type { Logger } from "../logger.js";
 export class HubarrDatabase {
   private readonly db: Database.Database;
   private readonly sessionSecret: string;
+  private readonly availableWatchlistAliases = new Map<string, Set<string>>();
+  private watchlistDataVersion = 0;
   private readonly logger?: Logger;
 
   constructor(config: RuntimeConfig, logger?: Logger) {
@@ -58,6 +60,10 @@ export class HubarrDatabase {
       this.db.close();
       throw err;
     }
+  }
+
+  close(): void {
+    this.db.close();
   }
 
   getSessionSecret(): string {
@@ -133,6 +139,11 @@ export class HubarrDatabase {
     return settingsRepo.getPlexSettings(this.db);
   }
 
+  getPlexSettingsRevision(): string | null {
+    const stored = this.db.prepare("SELECT value FROM settings WHERE key = 'plex'").pluck().get() as string | undefined;
+    return stored ?? null;
+  }
+
   savePlexSettings(input: PlexSettingsInput): void {
     settingsRepo.savePlexSettings(this.db, input);
   }
@@ -161,6 +172,7 @@ export class HubarrDatabase {
       avatarUrl: string | null;
     }>
   ): UserRecord[] {
+    this.availableWatchlistAliases.clear();
     return usersRepo.upsertUsers(this.db, users);
   }
 
@@ -170,6 +182,7 @@ export class HubarrDatabase {
     displayName: string;
     avatarUrl: string | null;
   }): void {
+    this.availableWatchlistAliases.clear();
     usersRepo.upsertSelfUser(this.db, account);
   }
 
@@ -209,10 +222,12 @@ export class HubarrDatabase {
       >
     >
   ): UserRecord {
+    this.availableWatchlistAliases.clear();
     return usersRepo.updateUser(this.db, id, patch);
   }
 
   bulkUpdateUsers(ids: number[], enabled: boolean): number[] {
+    this.availableWatchlistAliases.clear();
     return usersRepo.bulkUpdateUsers(this.db, ids, enabled);
   }
 
@@ -228,6 +243,10 @@ export class HubarrDatabase {
     identifiersRepo.upsertUserIdentifierAlias(this.db, userId, identifierValue);
   }
 
+  getUserPlexNumericId(userId: number): string | null {
+    return identifiersRepo.getUserPlexNumericId(this.db, userId);
+  }
+
   // -------------------------------------------------------------------------
   // Watchlist
   // -------------------------------------------------------------------------
@@ -237,18 +256,22 @@ export class HubarrDatabase {
   }
 
   upsertWatchlistItem(userId: number, item: WatchlistItem): void {
+    this.availableWatchlistAliases.clear();
     watchlistRepo.upsertWatchlistItem(this.db, userId, item);
   }
 
   clearMatchedRatingKey(userId: number, plexItemId: string): void {
+    this.availableWatchlistAliases.clear();
     watchlistRepo.clearMatchedRatingKey(this.db, userId, plexItemId);
   }
 
   clearMatchedRatingKeyByValue(ratingKey: string): void {
+    this.availableWatchlistAliases.clear();
     watchlistRepo.clearMatchedRatingKeyByValue(this.db, ratingKey);
   }
 
   deleteWatchlistItem(userId: number, plexItemId: string): number {
+    this.availableWatchlistAliases.clear();
     return watchlistRepo.deleteWatchlistItem(this.db, userId, plexItemId);
   }
 
@@ -261,7 +284,26 @@ export class HubarrDatabase {
   }
 
   replaceWatchlistItems(userId: number, items: WatchlistItem[]): void {
+    this.availableWatchlistAliases.clear();
     watchlistRepo.replaceWatchlistItems(this.db, userId, items);
+  }
+
+  getWatchlistItem(userId: number, plexItemId: string): WatchlistItem | null {
+    return watchlistRepo.getWatchlistItem(this.db, userId, plexItemId);
+  }
+
+  hasAvailableWatchlistAlias(userId: number, item: WatchlistItem, manualRequest = true): boolean {
+    // External SQLite commits also invalidate the derived availability index.
+    const version = this.db.pragma("data_version", { simple: true }) as number;
+    if (this.watchlistDataVersion !== version) {
+      this.availableWatchlistAliases.clear();
+      this.watchlistDataVersion = version;
+    }
+    return watchlistRepo.hasAvailableWatchlistAlias(this.db, userId, item, this.availableWatchlistAliases, manualRequest);
+  }
+
+  hasConflictingWatchlistIdentity(item: WatchlistItem): boolean {
+    return watchlistRepo.hasConflictingWatchlistIdentity(this.db, item);
   }
 
   getWatchlistItems(userId?: number): WatchlistItem[] {
@@ -310,6 +352,7 @@ export class HubarrDatabase {
   }
 
   deleteWatchlistItemsForUsers(userIds: number[]): number {
+    this.availableWatchlistAliases.clear();
     return watchlistRepo.deleteWatchlistItemsForUsers(this.db, userIds);
   }
 
@@ -456,8 +499,7 @@ export class HubarrDatabase {
   }
 
   getSeerrSettingsRevision(): string | null {
-    const stored = this.db.prepare("SELECT value FROM settings WHERE key = 'seerr'").pluck().get() as string | undefined;
-    return stored ?? null;
+    return settingsRepo.getSeerrSettingsRevision(this.db);
   }
 
   getSeerrApiKey(): string {
@@ -467,8 +509,13 @@ export class HubarrDatabase {
   getSeerrSettingsView() {
     const settings = this.getSeerrSettings();
     return {
-      ...settings,
+      connectionId: settings.mappingRefreshId ?? null,
+      enabled: settings.enabled,
       baseUrl: parseConnectionUrl(settings.baseUrl) ? settings.baseUrl : "",
+      autoRequestEnabled: settings.autoRequestEnabled,
+      autoImportPlexUsers: settings.autoImportPlexUsers,
+      useServiceAccount: settings.useServiceAccount,
+      serviceAccountSeerrUserId: settings.serviceAccountSeerrUserId,
       apiKeyConfigured: settingsRepo.credentialConfigured(() => this.getSeerrApiKey())
     };
   }
@@ -478,7 +525,12 @@ export class HubarrDatabase {
   }
 
   updateSeerrSettings(patch: Partial<SeerrStoredSettings>): void {
-    settingsRepo.updateSeerrSettings(this.db, patch);
+    this.db.transaction(() => {
+      const wasAutoRequestEnabled = this.getSeerrSettings().autoRequestEnabled;
+      settingsRepo.updateSeerrSettings(this.db, patch);
+      if (patch.mappingRefreshRequired) seerrRepo.invalidateSeerrConnectionState(this.db);
+      else if (wasAutoRequestEnabled && patch.autoRequestEnabled === false) seerrRepo.clearUnlinkedTerminalObservationsForGlobalDisable(this.db);
+    })();
   }
 
   // -------------------------------------------------------------------------
@@ -494,7 +546,7 @@ export class HubarrDatabase {
   }
 
   upsertSeerrUserLink(input: UpsertSeerrUserLinkInput): SeerrUserLink {
-    return seerrRepo.upsertSeerrUserLink(this.db, input);
+    return this.db.transaction(() => seerrRepo.upsertSeerrUserLink(this.db, input))();
   }
 
   deleteSeerrUserLink(userId: number): void {
@@ -509,8 +561,8 @@ export class HubarrDatabase {
     return seerrRepo.getSeerrRequestState(this.db, userId, plexItemId);
   }
 
-  listSeerrRequestStatesForItem(plexItemId: string): SeerrRequestState[] {
-    return seerrRepo.listSeerrRequestStatesForItem(this.db, plexItemId);
+  listSeerrRequestStatesForItem(plexItemId: string, includeAll = false): SeerrRequestState[] {
+    return seerrRepo.listSeerrRequestStatesForItem(this.db, plexItemId, includeAll);
   }
 
   listSeerrRequestStatesForUser(userId: number): SeerrRequestState[] {
@@ -527,6 +579,14 @@ export class HubarrDatabase {
 
   upsertSeerrRequestState(input: UpsertSeerrRequestStateInput): SeerrRequestState {
     return seerrRepo.upsertSeerrRequestState(this.db, input);
+  }
+
+  clearStaleTerminalObservations(observations: SeerrRequestState[]): void {
+    seerrRepo.clearStaleTerminalObservations(this.db, observations);
+  }
+
+  clearSeerrFailureIfUnchanged(state: SeerrRequestState): void {
+    seerrRepo.clearSeerrFailureIfUnchanged(this.db, state);
   }
 
   deleteSeerrRequestState(userId: number, plexItemId: string): void {

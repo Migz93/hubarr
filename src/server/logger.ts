@@ -73,6 +73,13 @@ export class Logger {
     });
   }
 
+  close(): Promise<void> {
+    return new Promise((resolve) => {
+      this.winstonLogger.once("finish", resolve);
+      this.winstonLogger.end();
+    });
+  }
+
   private write(level: "debug" | "info" | "warn" | "error", message: string, meta?: unknown) {
     const entry: LogEntry = {
       timestamp: new Date().toISOString(),

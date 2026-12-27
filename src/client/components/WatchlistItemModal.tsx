@@ -4,7 +4,7 @@ import { formatWatchlistDate } from "../lib/utils";
 import { apiGet, apiPost } from "../lib/api";
 import { getPlexImageSrc } from "../lib/plexImage";
 import { useAccessibleOverlay } from "../lib/useAccessibleOverlay";
-import type { RichItemMetadata, SeerrRequestState, SeerrSettingsView, UserRecord, WatchlistUser } from "../../shared/types";
+import type { RichItemMetadata, SeerrRequestStateDetails, SeerrRequestStateView, SeerrSettingsView, UserRecord, WatchlistUser } from "../../shared/types";
 
 interface ModalItem {
   plexItemId: string;
@@ -29,9 +29,10 @@ const TERMINAL_POSITIVE = new Set(["created", "already_requested", "already_avai
 // Priority order for picking the single "best" state that represents the item across all users.
 const OUTCOME_PRIORITY = ["created", "already_requested", "already_available", "added_directly", "failed", "skipped_unlinked_user", "skipped_missing_ids"];
 
-function getBestSeerrState(states: SeerrRequestState[]): SeerrRequestState | null {
+function getBestSeerrState(states: SeerrRequestStateView[]): SeerrRequestStateView | null {
   for (const outcome of OUTCOME_PRIORITY) {
-    const found = states.find(s => s.outcome === outcome);
+    const found = states.find((state) => state.outcome === outcome && state.seerrRequestId !== null)
+      ?? states.find((state) => state.outcome === outcome);
     if (found) return found;
   }
   return null;
@@ -113,11 +114,17 @@ export function WatchlistItemModal({
   useAccessibleOverlay(dialogRef, true, onClose);
   const [rich, setRich] = useState<RichItemMetadata | null>(null);
   const [enrichLoading, setEnrichLoading] = useState(true);
-  const [seerrStates, setSeerrStates] = useState<SeerrRequestState[]>([]);
+  const [seerrStates, setSeerrStates] = useState<SeerrRequestStateView[]>([]);
+  const [eligibleUserIds, setEligibleUserIds] = useState<number[]>([]);
   const [seerrStateLoaded, setSeerrStateLoaded] = useState(false);
   const [allUsers, setAllUsers] = useState<UserRecord[]>([]);
   const [requestingFor, setRequestingFor] = useState<number | null>(null);
   const [requestError, setRequestError] = useState<string | null>(null);
+  const [requestNotice, setRequestNotice] = useState<string | null>(null);
+  const ownerItems = Object.fromEntries(item.users.map((user) => [user.userId, user.plexItemId]));
+  const stateUrl = `/api/watchlists/seerr-state?${new URLSearchParams({
+    plexItemId: item.plexItemId, includeEligibility: "true", ownerItems: JSON.stringify(ownerItems)
+  })}`;
 
   useEffect(() => {
     setEnrichLoading(true);
@@ -131,18 +138,21 @@ export function WatchlistItemModal({
     let cancelled = false;
 
     setSeerrStates([]);
+    setEligibleUserIds([]);
     setSeerrStateLoaded(false);
     setRequestError(null);
+    setRequestNotice(null);
 
     if (!seerrSettings?.enabled || item.plexAvailable) {
       setSeerrStateLoaded(true);
       return;
     }
 
-    apiGet<SeerrRequestState[]>(`/api/watchlists/seerr-state?plexItemId=${encodeURIComponent(item.plexItemId)}`)
-      .then((states) => {
+    apiGet<SeerrRequestStateDetails>(stateUrl)
+      .then(({ states, eligibleUserIds }) => {
         if (!cancelled) {
           setSeerrStates(states);
+          setEligibleUserIds(eligibleUserIds);
           setSeerrStateLoaded(true);
         }
       })
@@ -168,13 +178,21 @@ export function WatchlistItemModal({
     return () => {
       cancelled = true;
     };
-  }, [item.plexItemId, seerrSettings?.enabled, item.plexAvailable]);
+  }, [stateUrl, seerrSettings?.enabled, item.plexAvailable]);
 
-  async function requestForUser(userId: number) {
+  async function requestForUser(user: WatchlistUser) {
+    const { userId, plexItemId } = user;
     setRequestingFor(userId);
     setRequestError(null);
+    setRequestNotice(null);
+    let outcome: string;
     try {
-      await apiPost("/api/watchlists/request", { userId, plexItemId: item.plexItemId });
+      const result = await apiPost<{ outcome: string; error?: string }>("/api/watchlists/request", {
+        userId, plexItemId, connectionId: seerrSettings?.connectionId ?? null,
+        mediaType: item.type, tmdbId: user.tmdbId
+      });
+      outcome = result.outcome;
+      if (result.outcome === "failed") setRequestError(result.error ?? "Seerr request failed.");
     } catch (err) {
       setRequestError(err instanceof Error ? err.message : "Request failed.");
       setRequestingFor(null);
@@ -182,8 +200,12 @@ export function WatchlistItemModal({
     }
     // Best-effort refresh — if this fails the request already succeeded, so don't surface an error.
     try {
-      const updated = await apiGet<SeerrRequestState[]>(`/api/watchlists/seerr-state?plexItemId=${encodeURIComponent(item.plexItemId)}`);
-      setSeerrStates(updated);
+      const updated = await apiGet<SeerrRequestStateDetails>(stateUrl);
+      setSeerrStates(updated.states);
+      setEligibleUserIds(updated.eligibleUserIds);
+      if (TERMINAL_POSITIVE.has(outcome) && !updated.states.some((state) => TERMINAL_POSITIVE.has(state.outcome ?? ""))) {
+        setRequestNotice("This title is already in Seerr.");
+      }
     } catch (err) {
       console.error("Failed to refresh Seerr state after request", err);
     }
@@ -194,7 +216,9 @@ export function WatchlistItemModal({
 
   // --- Seerr dedup logic ---
   const canRequest = Boolean(seerrSettings?.enabled && !item.plexAvailable);
-  const seerrActionsReady = canRequest && seerrStateLoaded;
+  const ambiguousIdentity = new Set(item.users.flatMap((user) => user.tmdbId == null ? [] : [user.tmdbId])).size > 1 ||
+    item.users.some((user) => user.mediaType !== item.type);
+  const seerrActionsReady = canRequest && seerrStateLoaded && !ambiguousIdentity;
   const bestState = seerrActionsReady ? getBestSeerrState(seerrStates) : null;
   const hasGlobalTerminal = bestState !== null && TERMINAL_POSITIVE.has(bestState.outcome ?? "");
 
@@ -352,6 +376,12 @@ export function WatchlistItemModal({
               <div className="text-xs text-on-surface-variant mb-2">
                 On watchlist of {item.users.length} user{item.users.length !== 1 ? "s" : ""}
               </div>
+              {canRequest && ambiguousIdentity && (
+                <p className="mb-2 text-xs text-on-surface-variant">Plex metadata differs between watchlist users. Refresh watchlists before requesting this title.</p>
+              )}
+              {requestNotice && (
+                <div role="status" className="mb-2 px-3 py-2 rounded-lg bg-success/10 text-success text-xs">{requestNotice}</div>
+              )}
               {requestError && (
                 <div className="mb-2 px-3 py-2 rounded-lg bg-error/10 text-error text-xs">
                   {requestError}
@@ -376,7 +406,13 @@ export function WatchlistItemModal({
                       } else if (!userState || userState.outcome === null) {
                         badgeOutcome = "__request__";
                       }
-                      // skipped_* → no badge (nothing the user can do)
+                    }
+                    // Allow manual retry unless explicitly opted out.
+                    if (!hasGlobalTerminal && userState?.outcome === "skipped_unlinked_user" && userState.canResolveMapping) {
+                      badgeOutcome = "__request__";
+                    }
+                    if ((!eligibleUserIds.includes(user.userId) || user.tmdbId == null) && (badgeOutcome === "__request__" || badgeOutcome === "failed")) {
+                      badgeOutcome = null;
                     }
                   }
 
@@ -404,7 +440,7 @@ export function WatchlistItemModal({
                           outcome={badgeOutcome}
                           url={badgeUrl}
                           isRequesting={isRequesting}
-                          onAction={() => void requestForUser(user.userId)}
+                          onAction={() => void requestForUser(user)}
                         />
                       )}
                       <span className="text-on-surface-variant text-xs flex-shrink-0">{formatWatchlistDate(user.addedAt)}</span>

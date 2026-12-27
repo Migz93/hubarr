@@ -1,4 +1,5 @@
 ﻿import crypto from "node:crypto";
+import { PendingWork } from "../shutdown.js";
 import { parseStringPromise } from "xml2js";
 import type { RssFeedItem } from "../rss-cache.js";
 import type { Logger } from "../logger.js";
@@ -290,7 +291,8 @@ export class PlexIntegration {
 
   constructor(
     private readonly settings: PlexSettingsInput,
-    private readonly logger: Logger
+    private readonly logger: Logger,
+    private readonly work = new PendingWork()
   ) {}
 
   private async getMachineIdentifier() {
@@ -632,7 +634,10 @@ export class PlexIntegration {
             Accept: "application/json"
           }
         });
-        if (!response.ok) continue;
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {});
+          continue;
+        }
 
         const json = (await response.json()) as {
           MediaContainer?: {
@@ -994,7 +999,7 @@ export class PlexIntegration {
     return items;
   }
 
-  private async fetchSharedServerUsernames(): Promise<string[]> {
+  private async fetchSharedServerAccounts(): Promise<Array<{ id: string; username: string }>> {
     const machineIdentifier = await this.getMachineIdentifier();
     const url = new URL(PLEX_TV_USERS_URL);
     url.searchParams.set("X-Plex-Token", this.settings.token);
@@ -1011,18 +1016,55 @@ export class PlexIntegration {
     const parsed = await parseStringPromise(xml) as {
       MediaContainer?: {
         User?: Array<{
-          $: { username?: string };
+          $: { id?: string; username?: string };
           Server?: Array<{ $: { machineIdentifier: string } }>;
         }>;
       };
     };
 
-    return [...new Set(
-      (parsed.MediaContainer?.User ?? [])
-        .filter((user) => (user.Server ?? []).some((server) => server.$.machineIdentifier === machineIdentifier))
-        .map((user) => user.$.username?.trim())
-        .filter((username): username is string => Boolean(username))
-    )];
+    return (parsed.MediaContainer?.User ?? [])
+      .filter((user) => (user.Server ?? []).some((server) => server.$.machineIdentifier === machineIdentifier))
+      .flatMap((user) => {
+        const username = user.$.username?.trim();
+        return username ? [{ id: user.$.id ?? "", username }] : [];
+      });
+  }
+
+  private async fetchSharedServerUsernames(): Promise<string[]> {
+    return [...new Set((await this.fetchSharedServerAccounts()).map((user) => user.username))];
+  }
+
+  private sharedAccountIdsForSeerr?: Promise<Array<{ id: string; username: string }>>;
+
+  async findSeerrPlexAccountId(user: UserRecord): Promise<string | null> {
+    const username = user.username.trim().toLowerCase();
+    if (user.isSelf) {
+      const account = await this.fetchSelfAccountData();
+      if (account.username.toLowerCase() === username &&
+          (account.plexUserId === user.plexUserId || account.plexUuid === user.plexUserId) &&
+          /^[1-9][0-9]*$/.test(account.plexUserId) && Number.isSafeInteger(Number(account.plexUserId))) {
+        return account.plexUserId;
+      }
+      throw new Error("Could not verify the Plex account ID for the server owner.");
+    }
+    this.sharedAccountIdsForSeerr ??= this.fetchSharedServerAccounts().catch((error) => {
+      this.sharedAccountIdsForSeerr = undefined;
+      throw error;
+    });
+    const matches = (await this.sharedAccountIdsForSeerr)
+      .filter((account) => account.username.toLowerCase() === username);
+    if (matches.length === 0) return null;
+    if (matches.length !== 1 || !/^[1-9][0-9]*$/.test(matches[0].id) || !Number.isSafeInteger(Number(matches[0].id))) {
+      throw new Error("Could not resolve a unique Plex account ID with access to the configured server.");
+    }
+    // Verify the username still belongs to the saved Community account.
+    const accountId = /^[0-9]+$/.test(user.plexUserId)
+      ? matches[0].id
+      : (await this.resolveCommunityUserByUsername(matches[0].username))?.id;
+    if (accountId !== user.plexUserId) {
+      throw new Error("Plex username no longer identifies the stored watchlist owner.");
+    }
+    return matches[0].id;
   }
 
   private async resolveCommunityUserByUsername(username: string): Promise<PlexCommunityUser | null> {
@@ -1075,7 +1117,7 @@ export class PlexIntegration {
     }
 
     try {
-      const [sharedUsernames, self] = await Promise.all([
+      const [sharedUsernames, self] = await this.work.all([
         this.fetchSharedServerUsernames(),
         this.fetchSelfAccountData()
       ]);
@@ -1270,7 +1312,7 @@ export class PlexIntegration {
   async resolveWatchlistItems(items: WatchlistItem[], mediaType: MediaType, libraryId: string): Promise<ResolvedWatchlistItem[]> {
     const filteredItems = items.filter((entry) => entry.type === mediaType);
 
-    const results = await Promise.all(filteredItems.map((item) =>
+    const results = await this.work.all(filteredItems.map((item) =>
       adaptiveItemLimiter.run(async (): Promise<ResolvedWatchlistItem> => {
         this.logger.debug("Watchlist item raw data", { item });
 

@@ -44,6 +44,7 @@ const ACTION_LABELS: Record<string, string> = {
   "sync.user": "User sync",
   "rss.feed.check.self": "Self RSS feed check",
   "rss.feed.check.friends": "Friends RSS feed check",
+  "seerr.user.linked": "Seerr user linked",
   "seerr.request.created": "Seerr request created",
   "seerr.request.existing": "Already in Seerr",
   "seerr.request.skipped": "Seerr request skipped",
@@ -337,7 +338,11 @@ function formatMediaTypeLabel(mediaType?: string): string {
 
 function formatSeerrOutcomeLabel(item: SyncRunItem, details: SeerrRequestDetails | null): string {
   if (item.action === "seerr.request.created") return "requested in Seerr";
-  if (item.action === "seerr.request.failed") return "Seerr request failed";
+  if (item.action === "seerr.request.failed") {
+    if (details?.reason === "user_import_failed") return "Seerr user import failed";
+    if (details?.reason === "user_mapping_failed") return "Seerr user mapping failed";
+    return "Seerr request failed";
+  }
   if (item.action === "seerr.request.skipped") {
     if (details?.reason === "missing_tmdb_id") return "skipped: missing TMDB ID";
     if (details?.reason === "unlinked_user") return "skipped: no linked Seerr user";

@@ -143,6 +143,155 @@ test("integration routes return connection metadata and recover from unreadable 
   const savedSeerr = await request("/api/settings/seerr", "PATCH", seerr);
   assert.equal(savedSeerr.data.enabled, true);
   assert.equal(savedSeerr.data.apiKeyConfigured, true);
+  assert.equal(savedSeerr.data.autoImportPlexUsers, false);
+  const sameBaseConnectionId = savedSeerr.data.connectionId;
+  db.updateSeerrSettings({ mappingRefreshRequired: true });
+  const beforeStaleKey = calls.length;
+  const staleKey = { apiKey: "stale-fixture-key", connectionId: sameBaseConnectionId };
+  assert.equal((await request("/api/settings/seerr", "PATCH", staleKey)).status, 409);
+  assert.equal((await request("/api/settings/seerr/test", "POST", { ...staleKey, baseUrl: seerr.baseUrl })).status, 409);
+  assert.equal(calls.length, beforeStaleKey);
+  const staleRequest = await request("/api/watchlists/request", "POST", { userId: 1, plexItemId: "stale-title", connectionId: sameBaseConnectionId });
+  assert.equal(staleRequest.status, 409);
+  assert.equal(calls.length, beforeStaleKey);
+  const importEnabled = await request("/api/settings/seerr", "PATCH", { autoImportPlexUsers: true });
+  assert.equal(importEnabled.status, 200);
+  assert.equal(importEnabled.data.autoImportPlexUsers, true);
+  assert.equal(db.getSeerrSettings().autoImportPlexUsers, true);
+  assert.equal((await request("/api/settings/seerr", "PATCH", { autoImportPlexUsers: false })).data.autoImportPlexUsers, false);
+  assert.equal((await request("/api/settings/seerr", "PATCH", { reconcileServiceAccount: true })).data.useServiceAccount, false);
+  assert.equal(db.getSeerrSettings().autoImportPlexUsers, false);
+
+  // Existing skipped states must leave the manual retry available unless
+  // the owner explicitly opted that user out of automatic matching.
+  db.upsertUsers([{ plexUserId: "fixture-watchlist-user", username: "fixture-reader", displayName: "Reader", avatarUrl: null }]);
+  const watchlistUser = db.listUsers().find((user) => user.plexUserId === "fixture-watchlist-user");
+  assert.ok(watchlistUser);
+  db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: "movie-fixture", outcome: "skipped_unlinked_user" });
+  const stateRoute = "/api/watchlists/seerr-state?plexItemId=movie-fixture";
+  const skipped = await request(stateRoute);
+  assert.equal(skipped.data[0].canResolveMapping, true);
+  const optedOut = await request(`/api/users/${watchlistUser.id}/seerr`, "PATCH", { manualSeerrUserId: -1 });
+  assert.equal(optedOut.data.manualSeerrUserId, -1);
+  for (const invalid of ["-1", "auto", 0, -2, 1.5, Number.MAX_SAFE_INTEGER + 1, false]) {
+    assert.equal((await request(`/api/users/${watchlistUser.id}/seerr`, "PATCH", { manualSeerrUserId: invalid })).status, 400);
+    assert.equal(db.getSeerrUserLink(watchlistUser.id)?.manualSeerrUserId, -1);
+  }
+  assert.equal((await request(stateRoute)).data[0].canResolveMapping, false);
+  const eligibility = () => request(`${stateRoute}&includeEligibility=true`);
+  assert.ok(!(await eligibility()).data.eligibleUserIds.includes(watchlistUser.id));
+  db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: "movie-fixture", outcome: "failed" });
+  assert.equal((await eligibility()).data.states[0].canResolveMapping, false);
+  db.deleteSeerrRequestState(watchlistUser.id, "movie-fixture");
+  assert.deepEqual((await eligibility()).data.states, []);
+  assert.ok(!(await eligibility()).data.eligibleUserIds.includes(watchlistUser.id));
+  db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: "movie-fixture", outcome: "skipped_unlinked_user" });
+  await request(`/api/users/${watchlistUser.id}/seerr`, "PATCH", { manualSeerrUserId: null });
+  assert.equal((await request(stateRoute)).data[0].canResolveMapping, true);
+  assert.ok((await eligibility()).data.eligibleUserIds.includes(watchlistUser.id));
+  const metadataItem = {
+    plexItemId: "movie-fixture", title: "Fixture", type: "movie" as const, year: 2026,
+    releaseDate: null, thumb: null, guids: [], discoverKey: "movie-fixture",
+    source: "graphql" as const, addedAt: "2026-05-01T00:00:00.000Z", matchedRatingKey: null
+  };
+  db.upsertWatchlistItem(watchlistUser.id, metadataItem);
+  db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: metadataItem.plexItemId, outcome: "skipped_missing_ids" });
+  assert.equal((await eligibility()).data.states[0].outcome, "skipped_missing_ids");
+  db.upsertWatchlistItem(watchlistUser.id, { ...metadataItem, plexItemId: "alternate-fixture", guids: ["tmdb://42"] });
+  const selectedAlias = encodeURIComponent(JSON.stringify({ [watchlistUser.id]: "alternate-fixture" }));
+  assert.deepEqual((await request(`${stateRoute}&includeEligibility=true&ownerItems=${selectedAlias}`)).data.states, []);
+  assert.equal((await eligibility()).data.states[0].outcome, "skipped_missing_ids");
+  db.upsertWatchlistItem(watchlistUser.id, { ...metadataItem, guids: ["tmdb://42"] });
+  const callsBeforeWrongTitle = calls.length;
+  const wrongTitle = await request("/api/watchlists/request", "POST", { userId: watchlistUser.id, plexItemId: metadataItem.plexItemId, mediaType: "movie", tmdbId: 41 });
+  assert.equal(wrongTitle.status, 409);
+  const wrongType = await request("/api/watchlists/request", "POST", { userId: watchlistUser.id, plexItemId: metadataItem.plexItemId, mediaType: "show", tmdbId: 42 });
+  assert.equal(wrongType.status, 409);
+  db.upsertWatchlistItem(watchlistUser.id, { ...metadataItem, type: "show", guids: ["tmdb://42"] });
+  assert.equal(db.getWatchlistItem(watchlistUser.id, metadataItem.plexItemId)?.type, "show");
+  const staleMovie = await request("/api/watchlists/request", "POST", { userId: watchlistUser.id, plexItemId: metadataItem.plexItemId, mediaType: "movie", tmdbId: 42 });
+  assert.equal(staleMovie.status, 409);
+  db.upsertWatchlistItem(watchlistUser.id, { ...metadataItem, guids: ["tmdb://42"] });
+  assert.equal(calls.length, callsBeforeWrongTitle);
+  assert.deepEqual((await eligibility()).data.states, []);
+  assert.ok((await eligibility()).data.eligibleUserIds.includes(watchlistUser.id));
+
+  db.upsertUsers([{ plexUserId: "other-fixture", username: "other-reader", displayName: "Other", avatarUrl: null }]);
+  const otherUser = db.listUsers().find((user) => user.plexUserId === "other-fixture");
+  assert.ok(otherUser);
+  db.upsertWatchlistItem(watchlistUser.id, { ...metadataItem, plexItemId: "representative-99", guids: ["tmdb://99"] });
+  db.upsertWatchlistItem(otherUser.id, { ...metadataItem, plexItemId: "owner-alias-99", guids: ["tmdb://99"] });
+  db.upsertSeerrRequestState({ userId: otherUser.id, plexItemId: "owner-alias-99", tmdbId: 99, outcome: "created", effectiveSeerrUserId: 500, seerrRequestId: 999 });
+  const groupedOwnerItems = encodeURIComponent(JSON.stringify({
+    [watchlistUser.id]: "representative-99", [otherUser.id]: "owner-alias-99"
+  }));
+  const groupedState = await request(`/api/watchlists/seerr-state?plexItemId=representative-99&includeEligibility=true&ownerItems=${groupedOwnerItems}`);
+  assert.equal(groupedState.status, 200);
+  assert.equal(groupedState.data.states.find((state: { userId: number }) => state.userId === otherUser.id)?.seerrRequestId, 999);
+  db.deleteWatchlistItem(otherUser.id, "owner-alias-99");
+  assert.equal((await request(`/api/watchlists/seerr-state?plexItemId=representative-99&includeEligibility=true&ownerItems=${groupedOwnerItems}`)).status, 409);
+  db.upsertWatchlistItem(otherUser.id, { ...metadataItem, plexItemId: "owner-alias-99", guids: ["tmdb://100"] });
+  db.upsertSeerrRequestState({ userId: otherUser.id, plexItemId: "owner-alias-99", tmdbId: 100, outcome: "created", seerrRequestId: 100 });
+  const groupedRequest = `/api/watchlists/seerr-state?plexItemId=representative-99&includeEligibility=true&ownerItems=${groupedOwnerItems}`;
+  assert.equal((await request(groupedRequest)).status, 409);
+  db.deleteWatchlistItem(watchlistUser.id, "representative-99");
+  assert.equal((await request(groupedRequest)).status, 409);
+
+  const validAlias = { ...metadataItem, plexItemId: "valid-123", guids: ["imdb://tt123", "tmdb://123", "tmdb://9007199254740992", "tmdb://-1"] };
+  const missingAlias = { ...metadataItem, plexItemId: "missing-123", guids: ["imdb://tt123"] };
+  db.upsertWatchlistItem(watchlistUser.id, validAlias);
+  db.upsertWatchlistItem(watchlistUser.id, missingAlias);
+  db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: validAlias.plexItemId, tmdbId: 123, outcome: "created", effectiveSeerrUserId: 500, seerrRequestId: 123 });
+  db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: missingAlias.plexItemId, outcome: "skipped_missing_ids" });
+  db.upsertWatchlistItem(otherUser.id, missingAlias);
+  db.upsertSeerrRequestState({ userId: otherUser.id, plexItemId: missingAlias.plexItemId, tmdbId: 42, outcome: "created", seerrRequestId: 42 });
+  const correctedSelection = encodeURIComponent(JSON.stringify({ [watchlistUser.id]: validAlias.plexItemId, [otherUser.id]: missingAlias.plexItemId }));
+  const aliasState = await request(`/api/watchlists/seerr-state?plexItemId=missing-123&includeEligibility=true&ownerItems=${correctedSelection}`);
+  assert.equal(aliasState.status, 200);
+  assert.equal(aliasState.data.states.some((state: { tmdbId: number }) => state.tmdbId === 42), false);
+  assert.equal(aliasState.data.states.find((state: { userId: number }) => state.userId === watchlistUser.id)?.seerrRequestId, 123);
+
+  const mappingRoute = `/api/users/${watchlistUser.id}/seerr`;
+  const originalLink = (await request(mappingRoute)).data;
+  assert.equal((await request(mappingRoute, "PATCH", { manualSeerrUserId: 5 })).status, 409);
+  assert.equal((await request(mappingRoute, "PATCH", { manualSeerrUserId: 5, connectionId: originalLink.connectionId })).status, 200);
+  db.updateSeerrSettings({ mappingRefreshRequired: true });
+  const pending = (await request(mappingRoute)).data;
+  assert.equal(pending.mappingStatus, "manual_pending");
+  assert.equal(pending.effectiveSeerrUserId, null);
+  assert.equal((await request(mappingRoute, "PATCH", { manualSeerrUserId: 5, connectionId: originalLink.connectionId })).status, 409);
+  assert.equal((await request(mappingRoute, "PATCH", { autoRequestEnabledOverride: true, connectionId: originalLink.connectionId })).status, 409);
+  assert.equal(db.getSeerrUserLink(watchlistUser.id)?.autoRequestEnabledOverride, null);
+  assert.equal((await request(mappingRoute, "PATCH", { autoRequestEnabledOverride: false })).data.mappingStatus, "manual_pending");
+  const confirmed = await request(mappingRoute, "PATCH", { manualSeerrUserId: 6, connectionId: pending.connectionId });
+  assert.equal(confirmed.status, 200);
+  assert.equal(confirmed.data.effectiveSeerrUserId, 6);
+  assert.equal(confirmed.data.autoRequestEnabledOverride, false);
+  db.upsertSeerrRequestState({ userId: watchlistUser.id, plexItemId: "movie-fixture", outcome: "created" });
+  assert.equal((await request("/api/settings/seerr", "PATCH", seerr)).status, 200);
+  assert.equal(db.getSeerrUserLink(watchlistUser.id)?.effectiveSeerrUserId, 6);
+  assert.equal((await request(mappingRoute)).data.connectionId, confirmed.data.connectionId);
+  assert.equal(db.getSeerrRequestState(watchlistUser.id, "movie-fixture")?.outcome, "created");
+
+  const listStarted = Promise.withResolvers<void>();
+  const listFinished = Promise.withResolvers<Awaited<ReturnType<SeerrIntegration["getUsers"]>>>();
+  const listMock = t.mock.method(SeerrIntegration.prototype, "getUsers", () => {
+    listStarted.resolve();
+    return listFinished.promise;
+  });
+  const staleList = request("/api/settings/seerr/users?includeConnection=true");
+  await listStarted.promise;
+  db.updateSeerrSettings({ mappingRefreshRequired: true });
+  listFinished.resolve([{ id: 6, plexId: null, plexUsername: null, username: "old", displayName: null, email: "" }]);
+  assert.equal((await staleList).status, 409);
+  listMock.mock.mockImplementation(async () => []);
+  const currentList = await request("/api/settings/seerr/users?includeConnection=true");
+  assert.equal(currentList.status, 200);
+  assert.deepEqual(currentList.data, { users: [], connectionId: (await request(mappingRoute)).data.connectionId });
+  assert.deepEqual((await request("/api/settings/seerr/users")).data, []);
+  listMock.mock.restore();
+
+
   assert.deepEqual((await request("/api/settings/seerr/test", "POST", {})).data, { ok: true, version: "3.1", userCount: 1 });
   assert.equal(calls.at(-1)?.token, seerr.apiKey);
 

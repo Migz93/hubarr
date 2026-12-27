@@ -1,4 +1,5 @@
 import type { Logger } from "./logger.js";
+import { PendingWork } from "./shutdown.js";
 
 type ScheduledJob = {
   id: string;
@@ -24,6 +25,9 @@ type ScheduledJob = {
 export class JobScheduler {
   private readonly jobs = new Map<string, ScheduledJob>();
   private logger?: Logger;
+  private readonly work = new PendingWork();
+  private stopping = false;
+
   private loadPersistedState?: (id: string) => {
     lastRunAt: string | null;
     lastRunStatus: "success" | "error" | null;
@@ -32,6 +36,20 @@ export class JobScheduler {
     id: string,
     state: { lastRunAt: string | null; lastRunStatus: "success" | "error" | null }
   ) => void;
+
+  stop(): Promise<void> {
+    this.stopping = true;
+    for (const job of this.jobs.values()) {
+      if (job.timeout) clearTimeout(job.timeout);
+      job.timeout = null;
+      job.nextRunAt = null;
+    }
+    return this.work.drain();
+  }
+
+  get isStopping(): boolean {
+    return this.stopping;
+  }
 
   setLogger(logger: Logger): void {
     this.logger = logger;
@@ -162,6 +180,7 @@ export class JobScheduler {
   }
 
   runNow(id: string, taskOverride?: () => Promise<void>) {
+    if (this.stopping) return false;
     const job = this.jobs.get(id);
     if (!job) {
       this.logger?.warn("Cannot trigger unknown job", { id });
@@ -169,11 +188,12 @@ export class JobScheduler {
     }
 
     this.logger?.info("Job triggered manually", { id, taskOverride: taskOverride !== undefined });
-    void this.execute(job, false, taskOverride);
+    this.runInBackground(job, false, taskOverride);
     return true;
   }
 
   async runNowAndWait(id: string) {
+    if (this.stopping) return false;
     const job = this.jobs.get(id);
     if (!job) {
       this.logger?.warn("Cannot trigger unknown job", { id });
@@ -181,7 +201,7 @@ export class JobScheduler {
     }
 
     this.logger?.info("Job triggered manually and awaiting completion", { id });
-    return this.execute(job, false);
+    return this.work.track(this.execute(job, false));
   }
 
   private reschedule(job: ScheduledJob) {
@@ -190,9 +210,9 @@ export class JobScheduler {
       job.timeout = null;
     }
 
-    if (!job.enabled) {
+    if (this.stopping || !job.enabled) {
       job.nextRunAt = null;
-      this.logger?.debug("Job disabled; next run cleared", { id: job.id });
+      this.logger?.debug("Job schedule cleared", { id: job.id });
       return;
     }
 
@@ -206,8 +226,16 @@ export class JobScheduler {
         : { hour: job.schedule.hour, minute: job.schedule.minute })
     });
     job.timeout = setTimeout(() => {
-      void this.execute(job, true);
+      if (!this.stopping) this.runInBackground(job, true);
     }, Math.max(0, nextRunAt.getTime() - Date.now()));
+  }
+
+  private runInBackground(job: ScheduledJob, scheduled: boolean, taskOverride?: () => Promise<void>) {
+    void this.work.track(this.execute(job, scheduled, taskOverride).catch((error) => {
+      const details = { id: job.id, error: error instanceof Error ? error.message : String(error) };
+      if (this.logger) this.logger.error("Job execution rejected", details);
+      else console.error("Job execution rejected", details);
+    }));
   }
 
   private async execute(job: ScheduledJob, scheduled: boolean, taskOverride?: () => Promise<void>) {

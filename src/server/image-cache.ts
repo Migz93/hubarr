@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import sharp from "sharp";
 import type { HubarrDatabase } from "./db/index.js";
+import { PendingWork } from "./shutdown.js";
 import type { Logger } from "./logger.js";
 import { buildTrustedPlexImageRequest, sanitizeAvatarUrl } from "./plex-image-utils.js";
 
@@ -26,7 +27,8 @@ export class ImageCacheService {
   constructor(
     dataDir: string,
     private readonly db: HubarrDatabase,
-    private readonly logger: Logger
+    private readonly logger: Logger,
+    private readonly work = new PendingWork()
   ) {
     this.cacheDir = path.join(dataDir, "image-cache");
     fs.mkdirSync(this.cacheDir, { recursive: true });
@@ -73,9 +75,9 @@ export class ImageCacheService {
         });
         this.updateSourceIfChanged(entry, source);
         // Fire-and-forget background refresh
-        this.refreshPoster(cacheKey, plexItemId, source).catch(() => {
+        void this.work.track(this.refreshPoster(cacheKey, plexItemId, source).catch(() => {
           // Already logged inside refreshPoster
-        });
+        }));
         return entry.localWebPath;
       }
     }
@@ -119,9 +121,9 @@ export class ImageCacheService {
           action: "lookup", result: "stale", kind: "avatar", cacheKey
         });
         this.updateSourceIfChanged(entry, source);
-        this.refreshAvatar(cacheKey, plexUserId, avatarUrl).catch(() => {
+        void this.work.track(this.refreshAvatar(cacheKey, plexUserId, avatarUrl).catch(() => {
           // Already logged inside refreshAvatar
-        });
+        }));
         return entry.localWebPath;
       }
     }
